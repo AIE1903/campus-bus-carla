@@ -69,6 +69,36 @@ python scripts/run_demo.py --town Town10HD_Opt --scenario free_drive --adapter y
 | cooked 的 `map_package/` | 我们提供 | **221 MB** |
 | `maps/LG600.xodr` | 本仓库 | 1.8 KB |
 
+**已验证到什么程度**（2026-11-24，用的是官方那一套，不是我们的源码环境）：
+
+| 验证项 | 结果 | 证据 |
+|---|---|---|
+| 官方 0.9.16 加载地图并渲染 | ✅ | `runs/campus_map/official_final_verified.png` |
+| 官方客户端连官方服务端读到地图 | ✅ `map_package/Maps/LG600/LG600`，xodr 1893 字节 | 见下 |
+| 生成车辆并行驶 | ✅ `vehicle.audi.a2`，1.11 m/s | `official_client_check.png` |
+| 车上相机出图 | ✅ 画面是校园道路 | `runs/campus_map/official_client_check.png` |
+| **本项目的 YOLO 闭环跑在官方包上** | ⚠️ **未验证** | 需要在 3.12 环境重装 torch/ultralytics |
+
+最后一项没做的原因：我们的客户端是源码版 `33441fe`，和官方 `0.9.16` 的 RPC 不兼容，
+必须用官方 wheel（Python **3.12**）才行。地图与传感器链路已经验证通了，
+剩下的 YOLO 部分与地图无关，但确实还没在官方环境里跑过一遍。
+
+⚠️ **Windows 上不要用 `pip install carla==0.9.16`**（PyPI 上未必有 Windows 轮子）。
+用官方发行包里自带的那个 wheel，且必须是 **Python 3.12**：
+
+```powershell
+# 官方包里的文件：PythonAPI\carla\dist\carla-0.9.16-cp312-cp312-win_amd64.whl
+py -3.12 -m venv D:\carla\env312
+D:\carla\env312\Scripts\python.exe -m pip install `
+    "<CARLA_ROOT>\PythonAPI\carla\dist\carla-0.9.16-cp312-cp312-win_amd64.whl"
+```
+
+装好地图后，直接用官方客户端验证：
+
+```powershell
+D:\carla\env312\Scripts\python.exe scripts\verify_with_official_client.py
+```
+
 一条命令装好（拷地图、拷 xodr、改默认图）：
 
 ```powershell
