@@ -32,8 +32,9 @@ pip install carla==0.9.16        # 版本必须和服务器一致
 
 ### 2. 地图
 
-**自定义地图必须用 CARLA 源码版**，打包版做不到。完整流程和踩过的坑见
-[`docs/campus-import-report.md`](docs/campus-import-report.md)。
+**导入**自定义地图必须有 **CARLA 源码版**（打包版没有 Unreal 编辑器）。
+完整流程和踩过的坑见 [`docs/campus-import-report.md`](docs/campus-import-report.md)，
+最短操作路径见 [`maps/README.md`](maps/README.md)。
 
 已经编译好的话，直接用我们导出的地图启动（着色器缓存过后约 60 秒）：
 
@@ -44,11 +45,41 @@ pip install carla==0.9.16        # 版本必须和服务器一致
     -game -carla-server -windowed -ResX=960 -ResY=540 -quality-level=Low
 ```
 
-如果没有这张图，用官方地图也能跑通闭环，运行时指定即可：
+#### 没有这张图怎么办
+
+**只跑算法的话不需要校园图**，用官方地图一样能测全部五类指标：
 
 ```powershell
 python scripts/run_demo.py --town Town10HD_Opt --scenario free_drive --adapter yolo_rule
 ```
+
+#### 校园图能不能分发给队友（已验证：目前不行）
+
+结论先说：**cook 出来的地图，在官方 0.9.16 打包版上加载不进去。**
+
+验证过程（`runs/campus_map/packaged_*.png` 有截图）：
+
+1. 用 `-run=Cook` 把地图 cook 出来 → 220 MB / 698 个文件，成功
+2. 拷进官方打包版 `CARLA_0.9.16/CarlaUE4/Content/map_package`
+3. `client.get_available_maps()` **能列出 `LG600`**（资源被发现了）
+4. 但启动后画面是 **Town10HD**，不是校园；三种参数形式
+   （位置参数全路径 / `-map=` / 短名 `LG600`）都是同一结果
+5. 对照组：用打包版自带的 `/Game/Carla/Maps/Town05` 启动 → **正常加载 Town05**
+   → 说明地图参数是生效的，问题出在我们的地图资源本身
+
+**原因**：本仓库用的 CARLA 源码是 `ue4-dev @ 33441fe`，比 0.9.16 发行版**新**。
+cook 出来的资源带的是新版本的包格式，0.9.16 的打包程序读不了。
+客户端 API 版本也对不上（`33441fe` vs `0.9.16`），连 RPC 都会断言失败。
+
+**所以现在只有两条路**：
+
+| 方案 | 队友要下多少 | 代价 |
+|---|---|---|
+| A. 用与我们一致的源码自行编译 | 约 100 GB + 数小时 | 已验证可行，但重 |
+| B. 用官方 0.9.16 打包版 + 官方地图 | 18 GB | 只能跑算法，**没有校园图** |
+
+彻底解决要么把这份 cooked 地图用 0.9.16 的源码重 cook 一遍，要么用本仓库的源码
+`make package` 打一个配套的包分发出去（体积约 15–20 GB）。两种都还没做。
 
 ### 3. 跑一次闭环
 
