@@ -53,74 +53,77 @@ pip install carla==0.9.16        # 版本必须和服务器一致
 python scripts/run_demo.py --town Town10HD_Opt --scenario free_drive --adapter yolo_rule
 ```
 
-#### 校园图能不能分发给队友（已验证：可以）
+#### 校园图怎么给队友（已验证：**只传 221 MB**）
 
-**结论：我们打了一个不依赖源码的独立包，校园图在里面能正常跑。**
-（证据：`runs/campus_map/package_campus_works.png`，那是打包版的窗口截图）
+**结论：队友用官方 CARLA 0.9.16 + 我们这份 221 MB 的地图就够了，不用传十几 GB。**
 
-做法是 `make package` 打一个和官方下载包同类的独立目录：
+证据：`runs/campus_map/official_final_verified.png` —— 那是**官方 0.9.16 打包版**
+的窗口截图，跑的就是我们的校园图。`official_with_our_cooked_town.png` 是配套的
+对照实验（把我们 cook 的 Town10HD_Opt 覆盖进官方包，也能正常渲染）。
+
+队友需要的东西：
+
+| 项 | 来源 | 大小 |
+|---|---|---|
+| CARLA 0.9.16 打包版 | 官方下载（本来就要下） | 18 GB |
+| cooked 的 `map_package/` | 我们提供 | **221 MB** |
+| `maps/LG600.xodr` | 本仓库 | 1.8 KB |
+
+一条命令装好（拷地图、拷 xodr、改默认图）：
+
+```powershell
+python scripts/install_campus_map.py --carla-root "D:\CARLA_0.9.16"
+```
+
+然后直接启动 `CarlaUE4-Win64-Shipping.exe`，起来就是校园图。
+
+##### 为什么必须改默认图
+
+**打包版不认命令行指定的自定义地图。** 实测
+`CarlaUE4-Win64-Shipping.exe /Game/map_package/Maps/LG600/LG600`
+会静默回退到 `GameDefaultMap`（Town10HD）；但同样方式传自带的
+`/Game/Carla/Maps/Town05` 却能加载。
+
+所以对自定义地图，靠谱的办法是直接把 `Config/DefaultEngine.ini` 里
+`GameDefaultMap` / `ServerDefaultMap` / `EditorStartupMap` 改成我们的地图
+（脚本会自动改并备份原文件）。另一条路是用**版本匹配**的 Python 客户端调
+`client.load_world('LG600')`。
+
+##### 两个必须知道的坑
+
+1. **`.xodr` 不是 UE 资源，cook 和 stage 都不会带它。**
+   少装它的症状很容易误判：地图文件都在、`get_available_maps()` 也能列出 `LG600`，
+   但一加载就报 `unable to parse the OpenDRIVE XML string`，然后回退默认图。
+2. **命令行传地图参数对自定义地图无效**（见上）。
+
+> 早先我一度以为是「cooked 资源格式不兼容」，那是错的——把我们的
+> `Town10HD_Opt` 覆盖进官方包同样能跑，说明资源格式是通的，问题只在加载方式。
+
+##### 如果要自己打独立包（可选）
+
+不需要官方包、想连引擎一起发，可以 `make package` 打一个和官方下载包同类的独立目录：
 
 ```powershell
 D:\carla\_build.bat package        # 内部调 Util\BuildTools\Package.bat
 ```
 
-产物在 `D:\carla\Build\UE4Carla\<version>\WindowsNoEditor\`，带 `CarlaUE4.exe` 和
-`CarlaUE4-Win64-Shipping.exe`，**不需要 UE4、不需要源码**。
+产物 `D:\carla\Build\UE4Carla\<version>\WindowsNoEditor\`，带 `CarlaUE4.exe`，
+**不需要 UE4、不需要源码**。
 
 | 版本 | 体积 | 说明 |
 |---|---|---|
-| 完整包（cook 全部 Town 地图） | **18.36 GB** | 备份在 `33441fe-FULL-backup` |
-| **瘦身包（只 cook 校园图）** | **13.44 GB** | `33441fe-dirty`，默认图已改成校园，启动即进校园 |
+| 完整包（cook 全部 Town 地图） | 18.36 GB | 备份在 `33441fe-FULL-backup` |
+| 瘦身包（只 cook 校园图） | 13.44 GB | `33441fe-dirty` |
 
-瘦身的做法：`Config/DefaultGame.ini` 里把 Town01–Town10HD 的 `MapsToCook` 注释掉，
-只留 `/Game/map_package/Maps/LG600/LG600`；同时把 `Config/DefaultEngine.ini` 的
-`GameDefaultMap` 改成校园图。cook 包数从 13774 降到 4653。
+瘦身做法：`DefaultGame.ini` 里把 Town01–Town10HD 的 `MapsToCook` 注释掉，只留我们这张；
+`DefaultEngine.ini` 的 `GameDefaultMap` 改成校园图。cook 包数 13774 → 4653。
 
-剩下 13.44 GB 里 **11.67 GB 是 `Content/Carla/Static`**（CARLA 的车辆/建筑/植被资产库，
-游戏模式启动时会加载）。理论上还能再砍 `Static/Building`(4.9 GB) +
-`Vegetation`(1.0 GB) + `Hair`(0.7 GB) ≈ 6.6 GB，但要用 `DirectoriesToNeverCook`
-试，有把蓝图引用打断的风险，还没做。
+⚠️ 打包三个坑：
 
-⚠️ 打包时踩过的三个坑：
-
-1. **仓库没有 git tag** → `Package.bat` 取不到版本号直接退出。
-   已给 `Package.bat` 加了兜底版本号，也打了本地 tag。
-2. **32 个并行编译打爆 15.3 GB 内存**（`C3859` / `C1076`）。
-   已写 `D:\UE4\Engine\Saved\UnrealBuildTool\BuildConfiguration.xml` 限制
-   `MaxParallelActions=8`。
-3. **自定义地图默认不会被打进包里**。`Config/DefaultGame.ini` 的 `MapsToCook`
-   只列了 Town01–Town10HD，已补上我们这张图。
-
-但即使加了 `MapsToCook`，打包流程**仍然不会自动带上 `.xodr`**——它不是 UE 资源。
-所以装地图必须两步，缺一不可：
-
-```powershell
-python scripts/install_campus_map.py --carla-root "D:\carla\Build\UE4Carla\<version>\WindowsNoEditor"
-```
-
-| 步骤 | 装什么 | 装不上的症状 |
-|---|---|---|
-| 1 | cooked 的 `map_package/` → `Content/` | 地图根本找不到，回退默认图 |
-| 2 | `LG600.xodr` → `Content/map_package/Maps/LG600/OpenDrive/` | `load_world()` 报 **`unable to parse the OpenDRIVE XML string`** |
-
-第 2 步是这次卡最久的点：地图文件都在、`get_available_maps()` 也能列出 `LG600`，
-但一加载就报 OpenDRIVE 解析失败，然后回退到 Town10HD。
-
-**启动方式**（瘦身包的默认图已是校园，直接起就行）：
-
-```powershell
-& "...\WindowsNoEditor\CarlaUE4\Binaries\Win64\CarlaUE4-Win64-Shipping.exe" `
-    -carla-server -windowed -ResX=960 -ResY=540 -quality-level=Low
-```
-
-如果打包时没改默认图，或者要临时切图，用 API（打包版的命令行地图参数实测不生效）：
-
-```powershell
-python -c "import carla; c=carla.Client('127.0.0.1',2000); c.set_timeout(240); w=c.load_world('LG600'); print(w.get_map().name)"
-```
-
-> 官方 0.9.16 打包版**装不了**这张图：它和我们的源码版本不同（`0.9.16` vs
-> `33441fe`），cooked 资源格式不兼容。队友要么用我们打的这个包，要么自己编源码。
+1. **仓库没有 git tag** → `Package.bat` 取不到版本号直接退出（已加兜底版本号）。
+2. **32 个并行编译打爆 15.3 GB 内存**（`C3859`/`C1076`）。已写
+   `D:\UE4\Engine\Saved\UnrealBuildTool\BuildConfiguration.xml` 限制 `MaxParallelActions=8`。
+3. **打包时的 cook 会清空 `Saved/Cooked`**，之前单独 cook 的产物会被冲掉。
 
 ### 3. 跑一次闭环
 
