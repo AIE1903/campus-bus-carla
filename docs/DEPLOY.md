@@ -176,6 +176,44 @@ OpenDRIVE   : 1893 字节
 
 截图里应该是校园道路。**到这一步，地图就算部署成功了。**
 
+> 本流程在**全新的官方 0.9.16** 上做过干净验证：先把官方包还原成刚下载的状态
+> （ini 用原版、`Content` 下只有 `Carla/`），然后**只跑第 4 步那一条命令**，
+> 启动后客户端读到 `map_package/Maps/LG600/LG600`，画面是校园。
+> 证据：`runs/campus_map/cleanroom_install.png`。
+
+---
+
+## 7.5 切换地图 / 还原成官方原版
+
+### 想跑官方自带的地图（Town01–Town10HD）
+
+⚠️ **改了 `GameDefaultMap` 之后，命令行参数不再生效**（传
+`/Game/Carla/Maps/Town05` 仍然进校园）。要用 API 切：
+
+```powershell
+D:\carla\env312\Scripts\python.exe -c `
+  "import carla; c=carla.Client('127.0.0.1',2000); c.set_timeout(300); print(c.load_world('Town05').get_map().name)"
+```
+
+⚠️ **第一次切图可能很慢**（要加载资源 + 编译着色器），实测有一次超过 180 秒超时、
+服务端因此退出。建议把 `set_timeout` 设到 300 秒；如果客户端报超时，先检查服务端
+进程还在不在——不在就重启，不要反复重试。
+
+切回校园图同理：`c.load_world('LG600')`。
+
+### 还原成刚下载的官方版本
+
+```powershell
+# ini 有备份，直接覆盖回去
+Copy-Item "D:\CARLA_0.9.16\CarlaUE4\Config\DefaultEngine.ini.bak-campus" `
+          "D:\CARLA_0.9.16\CarlaUE4\Config\DefaultEngine.ini" -Force
+
+# 删掉地图
+Remove-Item "D:\CARLA_0.9.16\CarlaUE4\Content\map_package" -Recurse -Force
+```
+
+两个都做完，就是官方原版（默认图回到 Town10HD_Opt）。
+
 ---
 
 ## 8. （可选）跑完整闭环
