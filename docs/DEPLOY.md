@@ -180,6 +180,12 @@ OpenDRIVE   : 1893 字节
 
 ## 8. （可选）跑完整闭环
 
+> ⚠️ **这一步没在官方环境里完整验证过。**
+> 第 7 步的地图/车辆/相机链路已经验证；但 YOLO 闭环需要 torch + ultralytics
+> （约 3 GB），部署文档编写时因为网络卡住没装完。
+> 下面给的期望值来自**我们自己打的包**上的实测，官方包上理论上一致（地图与传感器
+> 已验通，YOLO 与地图无关），但请以你自己的实测为准。
+
 需要额外依赖（约 3 GB）：
 
 ```powershell
@@ -187,6 +193,8 @@ D:\carla\env312\Scripts\python.exe -m pip install `
     torch torchvision --index-url https://download.pytorch.org/whl/cu128
 D:\carla\env312\Scripts\python.exe -m pip install -r requirements.txt
 ```
+
+> 下载慢或卡住时，可以加 `--no-cache-dir` 重试，或者分两次装（先 torch 再其余）。
 
 跑一个场景（服务端要保持运行）：
 
@@ -202,7 +210,7 @@ D:\carla\env312\Scripts\python.exe scripts\run_demo.py `
 D:\carla\env312\Scripts\python.exe scripts\run_eval.py runs\<run_id>
 ```
 
-**期望**指标（我们实测的参考值）：
+**参考值**（我们自己包上的实测，官方包未验证）：
 
 ```
 停车间隔   约 2.1–2.2 m

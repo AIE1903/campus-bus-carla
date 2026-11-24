@@ -1,43 +1,33 @@
-# campus-bus-carla — 校巴自动驾驶：CARLA + VLA
+﻿# campus-bus-carla 鈥?鏍″反鑷姩椹鹃┒锛欳ARLA + VLA
 
-在真机之前，先在一个**真实的校园场景**里把「相机 → 感知 → 决策 → 控制」闭环跑通。
+鍦ㄧ湡鏈轰箣鍓嶏紝鍏堝湪涓€涓?*鐪熷疄鐨勬牎鍥満鏅?*閲屾妸銆岀浉鏈?鈫?鎰熺煡 鈫?鍐崇瓥 鈫?鎺у埗銆嶉棴鐜窇閫氥€?
+- **鍦板浘**锛氭妸瀛︽牎鐨?LG600 涓夌淮妯″瀷锛坓lb锛夊鍏?CARLA 婧愮爜鐗堬紝鐢熸垚鍙姞杞姐€佸彲琛岄┒鐨勮嚜瀹氫箟鍦板浘
+- **杞﹁締**锛欳ARLA 鑷甫閲嶅瀷鍗¤溅 `european_hgv` 褰撴牎宸存浛韬紙CARLA 0.9.16 娌℃湁 bus 钃濆浘锛?- **鎰熺煡**锛歒OLO 妫€娴?+ 鍗曠洰鍦伴潰鍋囪娴嬭窛锛?*鍙湅鍥惧儚锛屼笉璇荤湡鍊?*
+- **鍐崇瓥**锛氬浐瀹氳鍒欙紙杩欐槸鐣欑粰 VLA 鐨勪綅缃級
+- **璇勪及**锛氫簲绫绘寚鏍囷紝鍙ｅ緞瀵归綈璇剧▼ proposal 搂4.2
 
-- **地图**：把学校的 LG600 三维模型（glb）导入 CARLA 源码版，生成可加载、可行驶的自定义地图
-- **车辆**：CARLA 自带重型卡车 `european_hgv` 当校巴替身（CARLA 0.9.16 没有 bus 蓝图）
-- **感知**：YOLO 检测 + 单目地面假设测距，**只看图像，不读真值**
-- **决策**：固定规则（这是留给 VLA 的位置）
-- **评估**：五类指标，口径对齐课程 proposal §4.2
-
-> 本仓库的第一目标是「把闭环跑通」，不是「把模型调好」。默认适配器 `yolo_rule`
-> 是一版能真实工作的基线；换 VLA 只改一行 `--adapter`。
-
+> 鏈粨搴撶殑绗竴鐩爣鏄€屾妸闂幆璺戦€氥€嶏紝涓嶆槸銆屾妸妯″瀷璋冨ソ銆嶃€傞粯璁ら€傞厤鍣?`yolo_rule`
+> 鏄竴鐗堣兘鐪熷疄宸ヤ綔鐨勫熀绾匡紱鎹?VLA 鍙敼涓€琛?`--adapter`銆?
 ---
 
-## 快速开始
+## 蹇€熷紑濮?
+### 1. 鐜
 
-### 1. 环境
-
-CARLA 官方只支持 **Python 3.7–3.12**，且 **Python 版本必须和 CARLA 预编译的客户端
-wheel 一致**（我们是 3.11）：
+CARLA 瀹樻柟鍙敮鎸?**Python 3.7鈥?.12**锛屼笖 **Python 鐗堟湰蹇呴』鍜?CARLA 棰勭紪璇戠殑瀹㈡埛绔?wheel 涓€鑷?*锛堟垜浠槸 3.11锛夛細
 
 ```powershell
 conda create -n carla-vla python=3.11 -y
 conda activate carla-vla
 
-# RTX 5060 是 Blackwell(sm_120)，必须 cu128，否则 CUDA 加载不了
+# RTX 5060 鏄?Blackwell(sm_120)锛屽繀椤?cu128锛屽惁鍒?CUDA 鍔犺浇涓嶄簡
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
 pip install -r requirements.txt
-pip install carla==0.9.16        # 版本必须和服务器一致
-```
+pip install carla==0.9.16        # 鐗堟湰蹇呴』鍜屾湇鍔″櫒涓€鑷?```
 
-### 2. 地图
+### 2. 鍦板浘
 
-**导入**自定义地图必须有 **CARLA 源码版**（打包版没有 Unreal 编辑器）。
-完整流程和踩过的坑见 [`docs/campus-import-report.md`](docs/campus-import-report.md)，
-最短操作路径见 [`maps/README.md`](maps/README.md)。
-
-已经编译好的话，直接用我们导出的地图启动（着色器缓存过后约 60 秒）：
-
+**瀵煎叆**鑷畾涔夊湴鍥惧繀椤绘湁 **CARLA 婧愮爜鐗?*锛堟墦鍖呯増娌℃湁 Unreal 缂栬緫鍣級銆?瀹屾暣娴佺▼鍜岃俯杩囩殑鍧戣 [`docs/campus-import-report.md`](docs/campus-import-report.md)锛?鏈€鐭搷浣滆矾寰勮 [`maps/README.md`](maps/README.md)銆?
+宸茬粡缂栬瘧濂界殑璇濓紝鐩存帴鐢ㄦ垜浠鍑虹殑鍦板浘鍚姩锛堢潃鑹插櫒缂撳瓨杩囧悗绾?60 绉掞級锛?
 ```powershell
 & "D:\UE4\Engine\Binaries\Win64\UE4Editor.exe" `
     "D:\carla\Unreal\CarlaUE4\CarlaUE4.uproject" `
@@ -45,296 +35,216 @@ pip install carla==0.9.16        # 版本必须和服务器一致
     -game -carla-server -windowed -ResX=960 -ResY=540 -quality-level=Low
 ```
 
-#### 没有这张图怎么办
-
-**只跑算法的话不需要校园图**，用官方地图一样能测全部五类指标：
+#### 娌℃湁杩欏紶鍥炬€庝箞鍔?
+**鍙窇绠楁硶鐨勮瘽涓嶉渶瑕佹牎鍥浘**锛岀敤瀹樻柟鍦板浘涓€鏍疯兘娴嬪叏閮ㄤ簲绫绘寚鏍囷細
 
 ```powershell
 python scripts/run_demo.py --town Town10HD_Opt --scenario free_drive --adapter yolo_rule
 ```
 
-#### 校园图怎么给队友（已验证：**只传 221 MB**）
+#### 鏍″洯鍥炬€庝箞缁欓槦鍙嬶紙宸查獙璇侊細**鍙紶 221 MB**锛?
+**缁撹锛氶槦鍙嬬敤瀹樻柟 CARLA 0.9.16 + 鎴戜滑杩欎唤 221 MB 鐨勫湴鍥惧氨澶熶簡锛屼笉鐢ㄤ紶鍗佸嚑 GB銆?*
 
-**结论：队友用官方 CARLA 0.9.16 + 我们这份 221 MB 的地图就够了，不用传十几 GB。**
-
-证据：`runs/campus_map/official_final_verified.png` —— 那是**官方 0.9.16 打包版**
-的窗口截图，跑的就是我们的校园图。`official_with_our_cooked_town.png` 是配套的
-对照实验（把我们 cook 的 Town10HD_Opt 覆盖进官方包，也能正常渲染）。
-
-队友需要的东西：
-
-| 项 | 来源 | 大小 |
+璇佹嵁锛歚runs/campus_map/official_final_verified.png` 鈥斺€?閭ｆ槸**瀹樻柟 0.9.16 鎵撳寘鐗?*
+鐨勭獥鍙ｆ埅鍥撅紝璺戠殑灏辨槸鎴戜滑鐨勬牎鍥浘銆俙official_with_our_cooked_town.png` 鏄厤濂楃殑
+瀵圭収瀹為獙锛堟妸鎴戜滑 cook 鐨?Town10HD_Opt 瑕嗙洊杩涘畼鏂瑰寘锛屼篃鑳芥甯告覆鏌擄級銆?
+闃熷弸闇€瑕佺殑涓滆タ锛?
+| 椤?| 鏉ユ簮 | 澶у皬 |
 |---|---|---|
-| CARLA 0.9.16 打包版 | 官方下载（本来就要下） | 18 GB |
-| cooked 的 `map_package/` | 我们提供 | **221 MB** |
-| `maps/LG600.xodr` | 本仓库 | 1.8 KB |
+| CARLA 0.9.16 鎵撳寘鐗?| 瀹樻柟涓嬭浇锛堟湰鏉ュ氨瑕佷笅锛?| 18 GB |
+| cooked 鐨?`map_package/` | 鎴戜滑鎻愪緵 | **221 MB** |
+| `maps/LG600.xodr` | 鏈粨搴?| 1.8 KB |
 
-**已验证到什么程度**（2026-11-24，用的是官方那一套，不是我们的源码环境）：
-
-| 验证项 | 结果 | 证据 |
+**宸查獙璇佸埌浠€涔堢▼搴?*锛?026-11-24锛岀敤鐨勬槸瀹樻柟閭ｄ竴濂楋紝涓嶆槸鎴戜滑鐨勬簮鐮佺幆澧冿級锛?
+| 楠岃瘉椤?| 缁撴灉 | 璇佹嵁 |
 |---|---|---|
-| 官方 0.9.16 加载地图并渲染 | ✅ | `runs/campus_map/official_final_verified.png` |
-| 官方客户端连官方服务端读到地图 | ✅ `map_package/Maps/LG600/LG600`，xodr 1893 字节 | 见下 |
-| 生成车辆并行驶 | ✅ `vehicle.audi.a2`，1.11 m/s | `official_client_check.png` |
-| 车上相机出图 | ✅ 画面是校园道路 | `runs/campus_map/official_client_check.png` |
-| **本项目的 YOLO 闭环跑在官方包上** | ⚠️ **未验证** | 需要在 3.12 环境重装 torch/ultralytics |
+| 瀹樻柟 0.9.16 鍔犺浇鍦板浘骞舵覆鏌?| 鉁?| `runs/campus_map/official_final_verified.png` |
+| 瀹樻柟瀹㈡埛绔繛瀹樻柟鏈嶅姟绔鍒板湴鍥?| 鉁?`map_package/Maps/LG600/LG600`锛寈odr 1893 瀛楄妭 | 瑙佷笅 |
+| 鐢熸垚杞﹁締骞惰椹?| 鉁?`vehicle.audi.a2`锛?.11 m/s | `official_client_check.png` |
+| 杞︿笂鐩告満鍑哄浘 | 鉁?鐢婚潰鏄牎鍥亾璺?| `runs/campus_map/official_client_check.png` |
+| **鏈」鐩殑 YOLO 闂幆璺戝湪瀹樻柟鍖呬笂** | 鈿狅笍 **鏈獙璇?* | 闇€瑕佸湪 3.12 鐜閲嶈 torch/ultralytics |
 
-最后一项没做的原因：我们的客户端是源码版 `33441fe`，和官方 `0.9.16` 的 RPC 不兼容，
-必须用官方 wheel（Python **3.12**）才行。地图与传感器链路已经验证通了，
-剩下的 YOLO 部分与地图无关，但确实还没在官方环境里跑过一遍。
-
-⚠️ **Windows 上不要用 `pip install carla==0.9.16`**（PyPI 上未必有 Windows 轮子）。
-用官方发行包里自带的那个 wheel，且必须是 **Python 3.12**：
-
+鏈€鍚庝竴椤规病鍋氱殑鍘熷洜锛氭垜浠殑瀹㈡埛绔槸婧愮爜鐗?`33441fe`锛屽拰瀹樻柟 `0.9.16` 鐨?RPC 涓嶅吋瀹癸紝
+蹇呴』鐢ㄥ畼鏂?wheel锛圥ython **3.12**锛夋墠琛屻€傚湴鍥句笌浼犳劅鍣ㄩ摼璺凡缁忛獙璇侀€氫簡锛?鍓╀笅鐨?YOLO 閮ㄥ垎涓庡湴鍥炬棤鍏筹紝浣嗙‘瀹炶繕娌″湪瀹樻柟鐜閲岃窇杩囦竴閬嶃€?
+鈿狅笍 **Windows 涓婁笉瑕佺敤 `pip install carla==0.9.16`**锛圥yPI 涓婃湭蹇呮湁 Windows 杞瓙锛夈€?鐢ㄥ畼鏂瑰彂琛屽寘閲岃嚜甯︾殑閭ｄ釜 wheel锛屼笖蹇呴』鏄?**Python 3.12**锛?
 ```powershell
-# 官方包里的文件：PythonAPI\carla\dist\carla-0.9.16-cp312-cp312-win_amd64.whl
+# 瀹樻柟鍖呴噷鐨勬枃浠讹細PythonAPI\carla\dist\carla-0.9.16-cp312-cp312-win_amd64.whl
 py -3.12 -m venv D:\carla\env312
 D:\carla\env312\Scripts\python.exe -m pip install `
     "<CARLA_ROOT>\PythonAPI\carla\dist\carla-0.9.16-cp312-cp312-win_amd64.whl"
 ```
 
-装好地图后，直接用官方客户端验证：
-
+瑁呭ソ鍦板浘鍚庯紝鐩存帴鐢ㄥ畼鏂瑰鎴风楠岃瘉锛?
 ```powershell
 D:\carla\env312\Scripts\python.exe scripts\verify_with_official_client.py
 ```
 
-一条命令装好（拷地图、拷 xodr、改默认图）：
-
+涓€鏉″懡浠よ濂斤紙鎷峰湴鍥俱€佹嫹 xodr銆佹敼榛樿鍥撅級锛?
 ```powershell
 python scripts/install_campus_map.py --carla-root "D:\CARLA_0.9.16"
 ```
 
-然后直接启动 `CarlaUE4-Win64-Shipping.exe`，起来就是校园图。
-
-##### 为什么必须改默认图
-
-**打包版不认命令行指定的自定义地图。** 实测
+鐒跺悗鐩存帴鍚姩 `CarlaUE4-Win64-Shipping.exe`锛岃捣鏉ュ氨鏄牎鍥浘銆?
+##### 涓轰粈涔堝繀椤绘敼榛樿鍥?
+**鎵撳寘鐗堜笉璁ゅ懡浠よ鎸囧畾鐨勮嚜瀹氫箟鍦板浘銆?* 瀹炴祴
 `CarlaUE4-Win64-Shipping.exe /Game/map_package/Maps/LG600/LG600`
-会静默回退到 `GameDefaultMap`（Town10HD）；但同样方式传自带的
-`/Game/Carla/Maps/Town05` 却能加载。
+浼氶潤榛樺洖閫€鍒?`GameDefaultMap`锛圱own10HD锛夛紱浣嗗悓鏍锋柟寮忎紶鑷甫鐨?`/Game/Carla/Maps/Town05` 鍗磋兘鍔犺浇銆?
+鎵€浠ュ鑷畾涔夊湴鍥撅紝闈犺氨鐨勫姙娉曟槸鐩存帴鎶?`Config/DefaultEngine.ini` 閲?`GameDefaultMap` / `ServerDefaultMap` / `EditorStartupMap` 鏀规垚鎴戜滑鐨勫湴鍥?锛堣剼鏈細鑷姩鏀瑰苟澶囦唤鍘熸枃浠讹級銆傚彟涓€鏉¤矾鏄敤**鐗堟湰鍖归厤**鐨?Python 瀹㈡埛绔皟
+`client.load_world('LG600')`銆?
+##### 涓や釜蹇呴』鐭ラ亾鐨勫潙
 
-所以对自定义地图，靠谱的办法是直接把 `Config/DefaultEngine.ini` 里
-`GameDefaultMap` / `ServerDefaultMap` / `EditorStartupMap` 改成我们的地图
-（脚本会自动改并备份原文件）。另一条路是用**版本匹配**的 Python 客户端调
-`client.load_world('LG600')`。
+1. **`.xodr` 涓嶆槸 UE 璧勬簮锛宑ook 鍜?stage 閮戒笉浼氬甫瀹冦€?*
+   灏戣瀹冪殑鐥囩姸寰堝鏄撹鍒わ細鍦板浘鏂囦欢閮藉湪銆乣get_available_maps()` 涔熻兘鍒楀嚭 `LG600`锛?   浣嗕竴鍔犺浇灏辨姤 `unable to parse the OpenDRIVE XML string`锛岀劧鍚庡洖閫€榛樿鍥俱€?2. **鍛戒护琛屼紶鍦板浘鍙傛暟瀵硅嚜瀹氫箟鍦板浘鏃犳晥**锛堣涓婏級銆?
+> 鏃╁厛鎴戜竴搴︿互涓烘槸銆宑ooked 璧勬簮鏍煎紡涓嶅吋瀹广€嶏紝閭ｆ槸閿欑殑鈥斺€旀妸鎴戜滑鐨?> `Town10HD_Opt` 瑕嗙洊杩涘畼鏂瑰寘鍚屾牱鑳借窇锛岃鏄庤祫婧愭牸寮忔槸閫氱殑锛岄棶棰樺彧鍦ㄥ姞杞芥柟寮忋€?
+##### 濡傛灉瑕佽嚜宸辨墦鐙珛鍖咃紙鍙€夛級
 
-##### 两个必须知道的坑
-
-1. **`.xodr` 不是 UE 资源，cook 和 stage 都不会带它。**
-   少装它的症状很容易误判：地图文件都在、`get_available_maps()` 也能列出 `LG600`，
-   但一加载就报 `unable to parse the OpenDRIVE XML string`，然后回退默认图。
-2. **命令行传地图参数对自定义地图无效**（见上）。
-
-> 早先我一度以为是「cooked 资源格式不兼容」，那是错的——把我们的
-> `Town10HD_Opt` 覆盖进官方包同样能跑，说明资源格式是通的，问题只在加载方式。
-
-##### 如果要自己打独立包（可选）
-
-不需要官方包、想连引擎一起发，可以 `make package` 打一个和官方下载包同类的独立目录：
-
+涓嶉渶瑕佸畼鏂瑰寘銆佹兂杩炲紩鎿庝竴璧峰彂锛屽彲浠?`make package` 鎵撲竴涓拰瀹樻柟涓嬭浇鍖呭悓绫荤殑鐙珛鐩綍锛?
 ```powershell
-D:\carla\_build.bat package        # 内部调 Util\BuildTools\Package.bat
+D:\carla\_build.bat package        # 鍐呴儴璋?Util\BuildTools\Package.bat
 ```
 
-产物 `D:\carla\Build\UE4Carla\<version>\WindowsNoEditor\`，带 `CarlaUE4.exe`，
-**不需要 UE4、不需要源码**。
-
-| 版本 | 体积 | 说明 |
+浜х墿 `D:\carla\Build\UE4Carla\<version>\WindowsNoEditor\`锛屽甫 `CarlaUE4.exe`锛?**涓嶉渶瑕?UE4銆佷笉闇€瑕佹簮鐮?*銆?
+| 鐗堟湰 | 浣撶Н | 璇存槑 |
 |---|---|---|
-| 完整包（cook 全部 Town 地图） | 18.36 GB | 备份在 `33441fe-FULL-backup` |
-| 瘦身包（只 cook 校园图） | 13.44 GB | `33441fe-dirty` |
+| 瀹屾暣鍖咃紙cook 鍏ㄩ儴 Town 鍦板浘锛?| 18.36 GB | 澶囦唤鍦?`33441fe-FULL-backup` |
+| 鐦﹁韩鍖咃紙鍙?cook 鏍″洯鍥撅級 | 13.44 GB | `33441fe-dirty` |
 
-瘦身做法：`DefaultGame.ini` 里把 Town01–Town10HD 的 `MapsToCook` 注释掉，只留我们这张；
-`DefaultEngine.ini` 的 `GameDefaultMap` 改成校园图。cook 包数 13774 → 4653。
+鐦﹁韩鍋氭硶锛歚DefaultGame.ini` 閲屾妸 Town01鈥揟own10HD 鐨?`MapsToCook` 娉ㄩ噴鎺夛紝鍙暀鎴戜滑杩欏紶锛?`DefaultEngine.ini` 鐨?`GameDefaultMap` 鏀规垚鏍″洯鍥俱€俢ook 鍖呮暟 13774 鈫?4653銆?
+鈿狅笍 鎵撳寘涓変釜鍧戯細
 
-⚠️ 打包三个坑：
-
-1. **仓库没有 git tag** → `Package.bat` 取不到版本号直接退出（已加兜底版本号）。
-2. **32 个并行编译打爆 15.3 GB 内存**（`C3859`/`C1076`）。已写
-   `D:\UE4\Engine\Saved\UnrealBuildTool\BuildConfiguration.xml` 限制 `MaxParallelActions=8`。
-3. **打包时的 cook 会清空 `Saved/Cooked`**，之前单独 cook 的产物会被冲掉。
-
-### 3. 跑一次闭环
-
+1. **浠撳簱娌℃湁 git tag** 鈫?`Package.bat` 鍙栦笉鍒扮増鏈彿鐩存帴閫€鍑猴紙宸插姞鍏滃簳鐗堟湰鍙凤級銆?2. **32 涓苟琛岀紪璇戞墦鐖?15.3 GB 鍐呭瓨**锛坄C3859`/`C1076`锛夈€傚凡鍐?   `D:\UE4\Engine\Saved\UnrealBuildTool\BuildConfiguration.xml` 闄愬埗 `MaxParallelActions=8`銆?3. **鎵撳寘鏃剁殑 cook 浼氭竻绌?`Saved/Cooked`**锛屼箣鍓嶅崟鐙?cook 鐨勪骇鐗╀細琚啿鎺夈€?
+### 3. 璺戜竴娆￠棴鐜?
 ```powershell
 python scripts/run_demo.py --scenario straight_static --adapter yolo_rule --duration 40
 ```
 
-`--town` 不传时用服务端当前已加载的地图（自定义地图必须这样）。
-
-### 4. 看结果
-
+`--town` 涓嶄紶鏃剁敤鏈嶅姟绔綋鍓嶅凡鍔犺浇鐨勫湴鍥撅紙鑷畾涔夊湴鍥惧繀椤昏繖鏍凤級銆?
+### 4. 鐪嬬粨鏋?
 ```powershell
-python scripts/run_eval.py runs/<run_id>          # 指标 + 场景期望校验
-python scripts/summarize_run.py runs/<run_id>     # 逐帧时间线
-python scripts/annotate_run.py runs/<run_id>      # 在录好的图上重画检测框
+python scripts/run_eval.py runs/<run_id>          # 鎸囨爣 + 鍦烘櫙鏈熸湜鏍￠獙
+python scripts/summarize_run.py runs/<run_id>     # 閫愬抚鏃堕棿绾?python scripts/annotate_run.py runs/<run_id>      # 鍦ㄥ綍濂界殑鍥句笂閲嶇敾妫€娴嬫
 ```
 
-产物在 `runs/<run_id>/`：`frames.jsonl`（逐帧真值 + 感知 + 动作）、`images/`（JPEG）、
-`meta.json`、`summary.json`。
-
+浜х墿鍦?`runs/<run_id>/`锛歚frames.jsonl`锛堥€愬抚鐪熷€?+ 鎰熺煡 + 鍔ㄤ綔锛夈€乣images/`锛圝PEG锛夈€?`meta.json`銆乣summary.json`銆?
 ---
 
-## 结构
+## 缁撴瀯
 
 ```
-scripts/run_demo.py              入口
-  │
-  ├── campus_vla/sim/            仿真层（CARLA 相关的一切）
-  │     world.py      同步世界 / 自车 / 相机 / 真值
-  │     scenario.py   读 yaml、摆目标、触发、完成判定
-  │     traffic.py    Traffic Manager 背景车流
-  │
-  ├── campus_vla/perception/     感知层（像素 → 米）
-  │     yolo.py       检测 → Detection
-  │     camera.py     单目地面假设测距
-  │
-  ├── campus_vla/vla/            决策层（观测 → 动作）
-  │     base.py       ★ 契约：Observation / Action / VLAAdapter
-  │     rule_yolo.py  ★ 现在在用的适配器
-  │     rules.py      纯规则控制器（不依赖感知）
-  │     mock.py       吃真值的冒烟适配器
-  │     registry.py   build("yolo_rule")
-  │
-  ├── campus_vla/agent/loop.py   主循环：异步推理 + hold-last
-  │
-  └── campus_vla/                记录与评估
-        recorder.py   逐帧落盘
-        metrics.py    五类指标（纯函数，可脱机重算）
-        config.py     所有可调参数集中于此
-```
+scripts/run_demo.py              鍏ュ彛
+  鈹?  鈹溾攢鈹€ campus_vla/sim/            浠跨湡灞傦紙CARLA 鐩稿叧鐨勪竴鍒囷級
+  鈹?    world.py      鍚屾涓栫晫 / 鑷溅 / 鐩告満 / 鐪熷€?  鈹?    scenario.py   璇?yaml銆佹憜鐩爣銆佽Е鍙戙€佸畬鎴愬垽瀹?  鈹?    traffic.py    Traffic Manager 鑳屾櫙杞︽祦
+  鈹?  鈹溾攢鈹€ campus_vla/perception/     鎰熺煡灞傦紙鍍忕礌 鈫?绫筹級
+  鈹?    yolo.py       妫€娴?鈫?Detection
+  鈹?    camera.py     鍗曠洰鍦伴潰鍋囪娴嬭窛
+  鈹?  鈹溾攢鈹€ campus_vla/vla/            鍐崇瓥灞傦紙瑙傛祴 鈫?鍔ㄤ綔锛?  鈹?    base.py       鈽?濂戠害锛歄bservation / Action / VLAAdapter
+  鈹?    rule_yolo.py  鈽?鐜板湪鍦ㄧ敤鐨勯€傞厤鍣?  鈹?    rules.py      绾鍒欐帶鍒跺櫒锛堜笉渚濊禆鎰熺煡锛?  鈹?    mock.py       鍚冪湡鍊肩殑鍐掔儫閫傞厤鍣?  鈹?    registry.py   build("yolo_rule")
+  鈹?  鈹溾攢鈹€ campus_vla/agent/loop.py   涓诲惊鐜細寮傛鎺ㄧ悊 + hold-last
+  鈹?  鈹斺攢鈹€ campus_vla/                璁板綍涓庤瘎浼?        recorder.py   閫愬抚钀界洏
+        metrics.py    浜旂被鎸囨爣锛堢函鍑芥暟锛屽彲鑴辨満閲嶇畻锛?        config.py     鎵€鏈夊彲璋冨弬鏁伴泦涓簬姝?```
 
-### 一次 tick 的顺序
-
+### 涓€娆?tick 鐨勯『搴?
 ```
 env.tick(action)
-  → 应用控制、world.tick()、取相机图、算真值（保险杠→目标表面）
-runtime.update(now)
-  → 行人走动、触发判定、完成判定
-recorder.write(result, action)
-  → frames.jsonl + 每 5 帧存一张图
-若上一帧的推理回来了 → 换动作；没回来 → 沿用（hold-last）
-空闲 → 把 Observation 丢给线程池跑 adapter.act()
+  鈫?搴旂敤鎺у埗銆亀orld.tick()銆佸彇鐩告満鍥俱€佺畻鐪熷€硷紙淇濋櫓鏉犫啋鐩爣琛ㄩ潰锛?runtime.update(now)
+  鈫?琛屼汉璧板姩銆佽Е鍙戝垽瀹氥€佸畬鎴愬垽瀹?recorder.write(result, action)
+  鈫?frames.jsonl + 姣?5 甯у瓨涓€寮犲浘
+鑻ヤ笂涓€甯х殑鎺ㄧ悊鍥炴潵浜?鈫?鎹㈠姩浣滐紱娌″洖鏉?鈫?娌跨敤锛坔old-last锛?绌洪棽 鈫?鎶?Observation 涓㈢粰绾跨▼姹犺窇 adapter.act()
 ```
 
 ---
 
-## 三个关键设计
+## 涓変釜鍏抽敭璁捐
 
-**① 契约先行。** 上层只认 `Observation` / `Action`，模型原始输出由适配器翻译。
-换模型 = 新增一个适配器文件 + 改一行 `--adapter`。理由见
-[`docs/vla-contract.md`](docs/vla-contract.md)。
-
-**② 真值与感知严格分离。** `Observation.extra` 里确实带真值，但**只有 `mock` 允许读**
-——它是验证管线通不通的冒烟工具。`rule_yolo` 只看像素。记录里
-`perception_distance_m` 和 `truth_distance_m` 是两个字段，`data_src` 标明这组数是不是真值算的。
-
-**③ 异步推理 + hold-last。** 控制跑 20 Hz，但 YOLO 一次 19–142 ms。推理不阻塞循环，
-同一时刻最多一个在飞，没回来就沿用上一次的动作。代价是**有效控制频率约 5–7 Hz**，
-这个数字写在指标里（`held_frames`），不假装是 20 Hz。
-
+**鈶?濂戠害鍏堣銆?* 涓婂眰鍙 `Observation` / `Action`锛屾ā鍨嬪師濮嬭緭鍑虹敱閫傞厤鍣ㄧ炕璇戙€?鎹㈡ā鍨?= 鏂板涓€涓€傞厤鍣ㄦ枃浠?+ 鏀逛竴琛?`--adapter`銆傜悊鐢辫
+[`docs/vla-contract.md`](docs/vla-contract.md)銆?
+**鈶?鐪熷€间笌鎰熺煡涓ユ牸鍒嗙銆?* `Observation.extra` 閲岀‘瀹炲甫鐪熷€硷紝浣?*鍙湁 `mock` 鍏佽璇?*
+鈥斺€斿畠鏄獙璇佺绾块€氫笉閫氱殑鍐掔儫宸ュ叿銆俙rule_yolo` 鍙湅鍍忕礌銆傝褰曢噷
+`perception_distance_m` 鍜?`truth_distance_m` 鏄袱涓瓧娈碉紝`data_src` 鏍囨槑杩欑粍鏁版槸涓嶆槸鐪熷€肩畻鐨勩€?
+**鈶?寮傛鎺ㄧ悊 + hold-last銆?* 鎺у埗璺?20 Hz锛屼絾 YOLO 涓€娆?19鈥?42 ms銆傛帹鐞嗕笉闃诲寰幆锛?鍚屼竴鏃跺埢鏈€澶氫竴涓湪椋烇紝娌″洖鏉ュ氨娌跨敤涓婁竴娆＄殑鍔ㄤ綔銆備唬浠锋槸**鏈夋晥鎺у埗棰戠巼绾?5鈥? Hz**锛?杩欎釜鏁板瓧鍐欏湪鎸囨爣閲岋紙`held_frames`锛夛紝涓嶅亣瑁呮槸 20 Hz銆?
 ---
 
-## 场景
+## 鍦烘櫙
 
-`scenarios/*.yaml` 是纯数据，不含代码。加一个测试场景不用改 Python：
-
-| 场景 | 考什么 | 期望 |
+`scenarios/*.yaml` 鏄函鏁版嵁锛屼笉鍚唬鐮併€傚姞涓€涓祴璇曞満鏅笉鐢ㄦ敼 Python锛?
+| 鍦烘櫙 | 鑰冧粈涔?| 鏈熸湜 |
 |---|---|---|
-| `free_drive` | 空路巡航 120 m | 不停车、不碰撞、跑完 |
-| `straight_static` | 正前方静止障碍 | 停车间隔 0–10 m、无碰撞 |
-| `obstacle_off_lane` | 障碍在车道外 | **不停车**（误停 0 次） |
-| `pedestrian_crossing` | 行人横穿 | 停车让行、不碰撞 |
-| `dynamic_traffic` | TM 驱动的 12 辆背景车 | 不碰撞、跑完 |
-| `scan_matrix` | 速度 × 距离参数扫描 | 批量实验 |
+| `free_drive` | 绌鸿矾宸¤埅 120 m | 涓嶅仠杞︺€佷笉纰版挒銆佽窇瀹?|
+| `straight_static` | 姝ｅ墠鏂归潤姝㈤殰纰?| 鍋滆溅闂撮殧 0鈥?0 m銆佹棤纰版挒 |
+| `obstacle_off_lane` | 闅滅鍦ㄨ溅閬撳 | **涓嶅仠杞?*锛堣鍋?0 娆★級 |
+| `pedestrian_crossing` | 琛屼汉妯┛ | 鍋滆溅璁╄銆佷笉纰版挒 |
+| `dynamic_traffic` | TM 椹卞姩鐨?12 杈嗚儗鏅溅 | 涓嶇鎾炪€佽窇瀹?|
+| `scan_matrix` | 閫熷害 脳 璺濈鍙傛暟鎵弿 | 鎵归噺瀹為獙 |
 
 ---
 
-## 指标（`metrics.py`）
-
-纯函数，不碰 IO、不依赖 numpy/cv2/yaml，所以能脱机重算、能单测。
-
-| 指标 | 口径 |
+## 鎸囨爣锛坄metrics.py`锛?
+绾嚱鏁帮紝涓嶇 IO銆佷笉渚濊禆 numpy/cv2/yaml锛屾墍浠ヨ兘鑴辨満閲嶇畻銆佽兘鍗曟祴銆?
+| 鎸囨爣 | 鍙ｅ緞 |
 |---|---|
-| `stopping_clearance_m` | 前保险杠中点 → 最近目标**表面**（不是中心距） |
-| `brake_latency_ms` | 危险出现 → 下达减速指令 |
-| `brake_to_standstill_ms` | 下达指令 → 真正停住 |
-| `false_stop_count` | 无真实危险的停车次数 |
-| `collision` | CARLA 碰撞事件（不用距离阈值代理） |
-| `first_detection_distance_m` | 感知第一次报出目标时真值有多远 |
-| `perception_error_m_*` | 测距偏差（感知 − 真值） |
-| `missed_hazard_frames` | 真值已经很近、感知却没报的帧数 |
+| `stopping_clearance_m` | 鍓嶄繚闄╂潬涓偣 鈫?鏈€杩戠洰鏍?*琛ㄩ潰**锛堜笉鏄腑蹇冭窛锛?|
+| `brake_latency_ms` | 鍗遍櫓鍑虹幇 鈫?涓嬭揪鍑忛€熸寚浠?|
+| `brake_to_standstill_ms` | 涓嬭揪鎸囦护 鈫?鐪熸鍋滀綇 |
+| `false_stop_count` | 鏃犵湡瀹炲嵄闄╃殑鍋滆溅娆℃暟 |
+| `collision` | CARLA 纰版挒浜嬩欢锛堜笉鐢ㄨ窛绂婚槇鍊间唬鐞嗭級 |
+| `first_detection_distance_m` | 鎰熺煡绗竴娆℃姤鍑虹洰鏍囨椂鐪熷€兼湁澶氳繙 |
+| `perception_error_m_*` | 娴嬭窛鍋忓樊锛堟劅鐭?鈭?鐪熷€硷級 |
+| `missed_hazard_frames` | 鐪熷€煎凡缁忓緢杩戙€佹劅鐭ュ嵈娌℃姤鐨勫抚鏁?|
 
 ---
 
-## 实测结果（校园图 LG600，`straight_static`）
-
+## 瀹炴祴缁撴灉锛堟牎鍥浘 LG600锛宍straight_static`锛?
 ```
-停车间隔   2.20 m        首次检测  32.95 m
-制动响应   0.0 ms        测距偏差  0.89 m（最大 1.92）
-指令→停稳  1500 ms       漏检      11 帧
-误停/碰撞  0 / 无        场景期望  全部通过
+鍋滆溅闂撮殧   2.20 m        棣栨妫€娴? 32.95 m
+鍒跺姩鍝嶅簲   0.0 ms        娴嬭窛鍋忓樊  0.89 m锛堟渶澶?1.92锛?鎸囦护鈫掑仠绋? 1500 ms       婕忔      11 甯?璇仠/纰版挒  0 / 鏃?       鍦烘櫙鏈熸湜  鍏ㄩ儴閫氳繃
 ```
 
-| 场景 | 结果 |
+| 鍦烘櫙 | 缁撴灉 |
 |---|---|
-| `free_drive` | ✅ 通过（120.2 m，0 次误停） |
-| `straight_static` | ✅ 通过 |
-| `obstacle_off_lane` | ✅ 通过（120.1 m，正确忽略道外目标） |
-| `dynamic_traffic` | ✅ 通过（120.2 m） |
-| `pedestrian_crossing` | ⚠️ 未通过：误停 1 次，首次检测偏晚（7.7 m） |
+| `free_drive` | 鉁?閫氳繃锛?20.2 m锛? 娆¤鍋滐級 |
+| `straight_static` | 鉁?閫氳繃 |
+| `obstacle_off_lane` | 鉁?閫氳繃锛?20.1 m锛屾纭拷鐣ラ亾澶栫洰鏍囷級 |
+| `dynamic_traffic` | 鉁?閫氳繃锛?20.2 m锛?|
+| `pedestrian_crossing` | 鈿狅笍 鏈€氳繃锛氳鍋?1 娆★紝棣栨妫€娴嬪亸鏅氾紙7.7 m锛?|
 
 ---
 
-## 相机怎么装的
+## 鐩告満鎬庝箞瑁呯殑
 
-装在车顶前缘「额头」（自动驾驶激光雷达的常见位置），不是挡风玻璃中部。
-
-| 参数 | 值 | 为什么 |
+瑁呭湪杞﹂《鍓嶇紭銆岄澶淬€嶏紙鑷姩椹鹃┒婵€鍏夐浄杈剧殑甯歌浣嶇疆锛夛紝涓嶆槸鎸￠鐜荤拑涓儴銆?
+| 鍙傛暟 | 鍊?| 涓轰粈涔?|
 |---|---|---|
-| 安装位置 | `roof`，车顶 +0.1 m，距车头 0.1 m | 挡风玻璃中部会拍到雨刷；退后 1 m 会拍到自己的车顶 |
-| 水平 FOV | 110° | 90° 时地面最近可见 4.66 m，停车线在 6 m，余量太小 |
-| 俯角 | −19° | 天空占 28.6%（目标 25–30%），地面最近可见 2.24 m |
+| 瀹夎浣嶇疆 | `roof`锛岃溅椤?+0.1 m锛岃窛杞﹀ご 0.1 m | 鎸￠鐜荤拑涓儴浼氭媿鍒伴洦鍒凤紱閫€鍚?1 m 浼氭媿鍒拌嚜宸辩殑杞﹂《 |
+| 姘村钩 FOV | 110掳 | 90掳 鏃跺湴闈㈡渶杩戝彲瑙?4.66 m锛屽仠杞︾嚎鍦?6 m锛屼綑閲忓お灏?|
+| 淇 | 鈭?9掳 | 澶╃┖鍗?28.6%锛堢洰鏍?25鈥?0%锛夛紝鍦伴潰鏈€杩戝彲瑙?2.24 m |
 
-**相机高度必须传给感知层**：单目测距 `d = f·H/(v_bottom − v_horizon)` 里的 `H`
-就是它，俯仰还会移动地平线。只改仿真侧不改感知，距离会错同样的倍数。
-
-调参用 `scripts/camera_geometry.py` 算盲区和天空占比。
-
+**鐩告満楂樺害蹇呴』浼犵粰鎰熺煡灞?*锛氬崟鐩祴璺?`d = f路H/(v_bottom 鈭?v_horizon)` 閲岀殑 `H`
+灏辨槸瀹冿紝淇话杩樹細绉诲姩鍦板钩绾裤€傚彧鏀逛豢鐪熶晶涓嶆敼鎰熺煡锛岃窛绂讳細閿欏悓鏍风殑鍊嶆暟銆?
+璋冨弬鐢?`scripts/camera_geometry.py` 绠楃洸鍖哄拰澶╃┖鍗犳瘮銆?
 ---
 
-## 已知限制
+## 宸茬煡闄愬埗
 
-- **CARLA 0.9.16 没有 bus 蓝图**：用 `european_hgv`（7.94×2.89×3.46 m）当校巴替身
-- **近距离盲区约 2.2 m**：目标贴到车头后相机会看不见，靠「近距离丢失 = 锁死制动」处理
-- **锁死 10 秒后会重新试探**：给横穿行人场景留的恢复通道；静态障碍场景会再往前挪
-- **YOLO 只认 COCO 80 类**：货柜、路障认不出来，场景里的障碍物必须是车/行人/自行车
-- **远距离测距不准**：误差随距离增长，15 m 内可信
-- **语义分割不可用**：导入的网格全部归在 `Terrain` 一类
-- **行人 AI 导航不可用**：缺 `FBX2OBJ.exe`，`controller.ai.walker` 用不了
-- **推理和 CARLA 抢 GPU**：8 GB 显存只能跑 CARLA + 小模型
-
+- **CARLA 0.9.16 娌℃湁 bus 钃濆浘**锛氱敤 `european_hgv`锛?.94脳2.89脳3.46 m锛夊綋鏍″反鏇胯韩
+- **杩戣窛绂荤洸鍖虹害 2.2 m**锛氱洰鏍囪创鍒拌溅澶村悗鐩告満浼氱湅涓嶈锛岄潬銆岃繎璺濈涓㈠け = 閿佹鍒跺姩銆嶅鐞?- **閿佹 10 绉掑悗浼氶噸鏂拌瘯鎺?*锛氱粰妯┛琛屼汉鍦烘櫙鐣欑殑鎭㈠閫氶亾锛涢潤鎬侀殰纰嶅満鏅細鍐嶅線鍓嶆尓
+- **YOLO 鍙 COCO 80 绫?*锛氳揣鏌溿€佽矾闅滆涓嶅嚭鏉ワ紝鍦烘櫙閲岀殑闅滅鐗╁繀椤绘槸杞?琛屼汉/鑷杞?- **杩滆窛绂绘祴璺濅笉鍑?*锛氳宸殢璺濈澧為暱锛?5 m 鍐呭彲淇?- **璇箟鍒嗗壊涓嶅彲鐢?*锛氬鍏ョ殑缃戞牸鍏ㄩ儴褰掑湪 `Terrain` 涓€绫?- **琛屼汉 AI 瀵艰埅涓嶅彲鐢?*锛氱己 `FBX2OBJ.exe`锛宍controller.ai.walker` 鐢ㄤ笉浜?- **鎺ㄧ悊鍜?CARLA 鎶?GPU**锛? GB 鏄惧瓨鍙兘璺?CARLA + 灏忔ā鍨?
 ---
 
-## 目录
+## 鐩綍
 
 ```
-campus_vla/          代码（见上面「结构」）
-scenarios/           场景即考卷
+campus_vla/          浠ｇ爜锛堣涓婇潰銆岀粨鏋勩€嶏級
+scenarios/           鍦烘櫙鍗宠€冨嵎
 scripts/             run_demo / run_eval / summarize_run / annotate_run /
-                     calibrate_camera / camera_geometry / 地图导入工具
-docs/                campus-import-report.md（地图导入全流程）
-                     vla-contract.md（为什么要这层契约）
-tests/               纯 Python 单测，不需要 CARLA（38 个）
-maps/                LG600.xodr（路网）+ LG600_environment.fbx（几何源文件）
-```
+                     calibrate_camera / camera_geometry / 鍦板浘瀵煎叆宸ュ叿
+docs/                campus-import-report.md锛堝湴鍥惧鍏ュ叏娴佺▼锛?                     vla-contract.md锛堜负浠€涔堣杩欏眰濂戠害锛?tests/               绾?Python 鍗曟祴锛屼笉闇€瑕?CARLA锛?8 涓級
+maps/                LG600.xodr锛堣矾缃戯級+ LG600_environment.fbx锛堝嚑浣曟簮鏂囦欢锛?```
 
-## 换一个 VLA
+## 鎹竴涓?VLA
 
-1. 在 `campus_vla/vla/` 下新建 `my_model.py`
-2. 实现 `VLAAdapter` 的三个成员：`name` / `reset()` / `act(obs) -> Action`
-3. 用 `@register("my_model")` 装饰
+1. 鍦?`campus_vla/vla/` 涓嬫柊寤?`my_model.py`
+2. 瀹炵幇 `VLAAdapter` 鐨勪笁涓垚鍛橈細`name` / `reset()` / `act(obs) -> Action`
+3. 鐢?`@register("my_model")` 瑁呴グ
 4. `--adapter my_model`
 
-参考 `campus_vla/vla/mock.py`。
+鍙傝€?`campus_vla/vla/mock.py`銆?
