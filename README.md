@@ -64,8 +64,22 @@ python scripts/run_demo.py --town Town10HD_Opt --scenario free_drive --adapter y
 D:\carla\_build.bat package        # 内部调 Util\BuildTools\Package.bat
 ```
 
-产物在 `D:\carla\Build\UE4Carla\<version>\WindowsNoEditor\`，**16.6 GB / 32175 个文件**，
-带 `CarlaUE4.exe` 和 `CarlaUE4-Win64-Shipping.exe`，**不需要 UE4、不需要源码**。
+产物在 `D:\carla\Build\UE4Carla\<version>\WindowsNoEditor\`，带 `CarlaUE4.exe` 和
+`CarlaUE4-Win64-Shipping.exe`，**不需要 UE4、不需要源码**。
+
+| 版本 | 体积 | 说明 |
+|---|---|---|
+| 完整包（cook 全部 Town 地图） | **18.36 GB** | 备份在 `33441fe-FULL-backup` |
+| **瘦身包（只 cook 校园图）** | **13.44 GB** | `33441fe-dirty`，默认图已改成校园，启动即进校园 |
+
+瘦身的做法：`Config/DefaultGame.ini` 里把 Town01–Town10HD 的 `MapsToCook` 注释掉，
+只留 `/Game/map_package/Maps/LG600/LG600`；同时把 `Config/DefaultEngine.ini` 的
+`GameDefaultMap` 改成校园图。cook 包数从 13774 降到 4653。
+
+剩下 13.44 GB 里 **11.67 GB 是 `Content/Carla/Static`**（CARLA 的车辆/建筑/植被资产库，
+游戏模式启动时会加载）。理论上还能再砍 `Static/Building`(4.9 GB) +
+`Vegetation`(1.0 GB) + `Hair`(0.7 GB) ≈ 6.6 GB，但要用 `DirectoriesToNeverCook`
+试，有把蓝图引用打断的风险，还没做。
 
 ⚠️ 打包时踩过的三个坑：
 
@@ -92,14 +106,16 @@ python scripts/install_campus_map.py --carla-root "D:\carla\Build\UE4Carla\<vers
 第 2 步是这次卡最久的点：地图文件都在、`get_available_maps()` 也能列出 `LG600`，
 但一加载就报 OpenDRIVE 解析失败，然后回退到 Town10HD。
 
-**启动方式**（打包版的命令行地图参数实测不生效，要用 API 切图）：
+**启动方式**（瘦身包的默认图已是校园，直接起就行）：
 
 ```powershell
-# 1. 起服务端（会先加载默认图）
 & "...\WindowsNoEditor\CarlaUE4\Binaries\Win64\CarlaUE4-Win64-Shipping.exe" `
     -carla-server -windowed -ResX=960 -ResY=540 -quality-level=Low
+```
 
-# 2. 用 Python 切到校园图
+如果打包时没改默认图，或者要临时切图，用 API（打包版的命令行地图参数实测不生效）：
+
+```powershell
 python -c "import carla; c=carla.Client('127.0.0.1',2000); c.set_timeout(240); w=c.load_world('LG600'); print(w.get_map().name)"
 ```
 
