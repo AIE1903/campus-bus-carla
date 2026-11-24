@@ -1,0 +1,11 @@
+# 场景 = 考卷。proposal §4.1 的 free_drive。
+name: free_drive
+description: 无障碍直道巡航，作为「误停率」的分母
+route_length_m: 120          # 跑满这段算任务完成
+ego:
+  initial_speed_mps: 5
+targets: []
+expect:
+  false_stop_count: 0
+  collision: false
+  completed: true

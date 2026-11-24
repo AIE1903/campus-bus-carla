@@ -1,0 +1,578 @@
+"""CARLA 侧：同步世界、自车、相机、真值、目标生成。
+
+三条约束（违反任何一条，评估结果就不可信）：
+
+1. **同步模式 + 固定步长**：同一份代码两次跑必须得到同一条轨迹。
+   异步模式下结果无法复现，也就无法归因。
+2. **相机 sensor_tick 与步长一致**：一帧图像严格对应一次 tick，
+   否则图像和车辆状态会错位，延迟指标直接失真。
+3. **距离/速度取 CARLA 真值**：评估关心「实际发生了什么」，
+   不是「感知以为发生了什么」。
+
+``carla`` 是延迟导入的：没装 CARLA 也能 import 本包、跑纯 Python 单测。
+"""
+
+from __future__ import annotations
+
+import math
+import queue
+from dataclasses import dataclass
+from typing import Any, List, Optional, Tuple
+
+import numpy as np
+
+from ..config import (
+    CAMERA_BACK_FROM_FRONT_M,
+    CAMERA_FOV,
+    CAMERA_HEIGHT,
+    CAMERA_HEIGHT_FRACTION,
+    CAMERA_MOUNT,
+    CAMERA_PITCH_DEG,
+    CAMERA_ROOF_ABOVE_M,
+    CAMERA_WIDTH,
+    CAMERA_X,
+    CAMERA_Z,
+    CARLA_HOST,
+    CARLA_PORT,
+    CARLA_TIMEOUT_S,
+    CORRIDOR_HALF_WIDTH_M,
+    FIXED_DELTA_S,
+    OBSTACLE_HORIZON_M,
+    TOWN,
+)
+
+#: 我们自己 spawn 的 actor 都打上 role_name，方便下一次运行时清理
+ROLE_EGO = "carla_vla_ego"
+ROLE_TARGET = "carla_vla_target"
+#: 交给 Traffic Manager 的背景交通（traffic.py 用）
+ROLE_TRAFFIC = "carla_vla_traffic"
+
+
+@dataclass
+class TickResult:
+    """一次 tick 的观测 + 真值。
+
+    真值字段是 proposal §4.2 的口径：**前保险杠中点 → 目标包围盒最近点**。
+    只用于记录与评估，不进模型输入（模型只看 ``frame``）。
+    """
+
+    timestamp: float
+    frame: np.ndarray
+    speed_mps: float
+    #: 前保险杠中点到最近目标**表面**的距离（米）；前方无目标时为 None
+    truth_distance_m: Optional[float]
+    #: 最近目标的类型 id（vehicle.xxx / walker.pedestrian.xxxx …）
+    truth_target: Optional[str]
+    #: 目标是否落在行驶走廊内（|横向偏移| <= CORRIDOR_HALF_WIDTH_M）
+    truth_in_corridor: bool
+    collision: bool
+    #: 沿起始朝向走过的距离（米），用于判断任务完成
+    progress_m: float
+
+
+class CarlaEnv:
+    """一个同步模式的 CARLA 世界 + 一辆自车 + 一台前视相机。"""
+
+    def __init__(
+        self,
+        host: str = CARLA_HOST,
+        port: int = CARLA_PORT,
+        town: Optional[str] = TOWN,
+        fps: Optional[float] = None,
+        render: bool = True,
+        ego_blueprint: Optional[str] = None,
+        timeout_s: float = CARLA_TIMEOUT_S,
+    ) -> None:
+        import carla  # 延迟导入，见模块 docstring
+
+        self._carla = carla
+        self.delta_s = 1.0 / fps if fps else FIXED_DELTA_S
+        self.horizon_m = OBSTACLE_HORIZON_M
+
+        self.client = carla.Client(host, port)
+        self.client.set_timeout(timeout_s)
+        self.world = self.client.load_world(town) if town else self.client.get_world()
+
+        self._images: "queue.Queue[np.ndarray]" = queue.Queue()
+        self._collided = False
+        self._ego = None
+        self._camera = None
+        self._collision_sensor = None
+        #: 本 env 自己 spawn 的障碍物（行人、目标车），距离计算必须算进去
+        self._obstacles: list[Any] = []
+        #: 任务起点。mark_start() 之前为 None，progress_m 返回 0
+        self._start_location: Any = None
+        self._start_forward: Any = None
+        #: 相机相对车体原点的安装位置（米），以及离地高度
+        self.camera_offset: Tuple[float, float] = (0.0, 0.0)
+        self.camera_height_m: float = 1.6
+
+        self._apply_settings(render)
+        # ★ 先清掉上一次运行残留的 actor。CARLA 服务器不会在客户端退出时
+        #   自动回收 actor；残留车辆会挤在新自车的出生点上，导致「车原地不动、
+        #   真值量到别人」。
+        self._cleanup_stale_actors()
+        self._spawn_ego(ego_blueprint)
+        self._attach_camera()
+        self._attach_collision_sensor()
+
+        # 第一帧不计分：让传感器先出一次数据，避免首帧拿空图
+        self.world.tick()
+
+    # ------------------------------------------------------------ 构造
+
+    def _apply_settings(self, render: bool) -> None:
+        settings = self.world.get_settings()
+        settings.synchronous_mode = True
+        settings.fixed_delta_seconds = self.delta_s
+        # 集群上跑批时关掉渲染可以显著提速；相机数据仍然会出
+        settings.no_rendering_mode = not render
+        self.world.apply_settings(settings)
+
+    def _cleanup_stale_actors(self) -> None:
+        """销毁上一次运行遗留的 actor（按 role_name 识别）。"""
+        removed = 0
+        for actor in self.world.get_actors():
+            try:
+                role = actor.attributes.get("role_name")
+            except RuntimeError:
+                continue
+            if role in (ROLE_EGO, ROLE_TARGET, ROLE_TRAFFIC):
+                try:
+                    actor.destroy()
+                    removed += 1
+                except RuntimeError:
+                    pass
+        if removed:
+            self.world.tick()   # 让销毁生效，避免新 actor 撞到旧位置
+
+    def _spawn_ego(self, blueprint_id: Optional[str]) -> None:
+        bps = self.world.get_blueprint_library()
+        bp = bps.find(blueprint_id) if blueprint_id else self._pick_vehicle(bps)
+        bp.set_attribute("role_name", ROLE_EGO)
+
+        spawn_points = self.world.get_map().get_spawn_points()
+        if not spawn_points:
+            raise RuntimeError("地图没有可用出生点")
+
+        point = spawn_points[0]
+        try:
+            self._ego = self.world.spawn_actor(bp, point)
+        except RuntimeError:
+            # 出生点被占（多半是上一次运行没回收干净）：清掉附近车辆再来一次
+            self._clear_near(point.location, radius=8.0)
+            self._ego = self.world.spawn_actor(bp, point)
+
+        self._ego.set_autopilot(False)
+        # ★ 先静置几帧。车刚生成时可能还在下落/悬挂回弹，这段时间油门无效，
+        #   表现为「给了油门车不动」，很容易误判成控制 bug。
+        self._settle()
+
+    @staticmethod
+    def _pick_vehicle(bps: Any) -> Any:
+        """挑「校巴替身」。
+
+        CARLA 0.9.16 的蓝图库里**没有 bus**，实测最长的几辆是：
+            mitsubishi.fusorosa   10.27 x 3.94 x 4.25 m  ← 太宽，塞不进 3.5 m 车道
+            carlamotors.european_hgv  7.94 x 2.89 x 3.46 m  ← 比例最像公交
+        所以优先 european_hgv 当校巴，找不到再退到 fusorosa / 任意车辆。
+        """
+        for pattern in ("vehicle.*bus*", "vehicle.*european_hgv*",
+                        "vehicle.*fusorosa*", "vehicle.*"):
+            found = bps.filter(pattern)
+            if found:
+                return found[0]
+        raise RuntimeError("蓝图库里没有可用车辆，检查 CARLA 是否启动完成")
+
+    def _clear_near(self, location: Any, radius: float = 8.0) -> int:
+        """销毁某个位置附近的车辆/行人。用于清理占住出生点的残留 actor。"""
+        removed = 0
+        for actor in list(self.world.get_actors().filter("*")):
+            try:
+                if not actor.is_alive:
+                    continue
+                distance = actor.get_transform().location.distance(location)
+            except RuntimeError:
+                continue
+            if distance <= radius:
+                try:
+                    actor.destroy()
+                    removed += 1
+                except RuntimeError:
+                    pass
+        if removed:
+            self.world.tick()
+        return removed
+
+    def _settle(self, ticks: int = 20) -> None:
+        """空转若干帧，让车落地、悬挂稳定下来。不产生记录。"""
+        carla = self._carla
+        for _ in range(ticks):
+            self._ego.apply_control(carla.VehicleControl(brake=1.0))
+            self.world.tick()
+
+    def _attach_camera(self) -> None:
+        carla = self._carla
+        bps = self.world.get_blueprint_library()
+        bp = bps.find("sensor.camera.rgb")
+        bp.set_attribute("image_size_x", str(CAMERA_WIDTH))
+        bp.set_attribute("image_size_y", str(CAMERA_HEIGHT))
+        bp.set_attribute("fov", str(CAMERA_FOV))
+        bp.set_attribute("sensor_tick", "0.0")  # 每个仿真步都出图
+
+        # 相机位置按车辆包围盒算，不写死常数——写死的话换车型就会拍到自己
+        # 驾驶室内部（第一次试跑就拍到了仪表台和方向盘）。
+        #
+        # 默认 "windshield"：前挡风玻璃上方，自动驾驶的惯用布置。
+        # ★ 相机高度必须一路传到感知层：单目测距公式 d = f*H/(v-v_horizon)
+        #   里的 H 就是它，只在仿真侧改会让距离算错同样的倍数。
+        bbox = self._ego.bounding_box
+        extent = bbox.extent
+        if CAMERA_MOUNT == "bumper":
+            x = float(CAMERA_X) if CAMERA_X is not None else (extent.x + 0.5)
+            z = float(CAMERA_Z)
+        elif CAMERA_MOUNT == "windshield":
+            x = extent.x - CAMERA_BACK_FROM_FRONT_M
+            # ★ 只用车高比例，不要再加 bbox.location.z ——
+            #   车辆的 bbox.location.z 本来就等于 extent.z（原点在包围盒底部），
+            #   加两次会把相机抬到 4.3 m（实测），盲区大得离谱。
+            z = extent.z * 2.0 * CAMERA_HEIGHT_FRACTION
+        else:  # roof —— 车顶前缘「额头」，激光雷达的常见位置
+            x = extent.x - CAMERA_BACK_FROM_FRONT_M
+            z = extent.z * 2.0 + CAMERA_ROOF_ABOVE_M
+
+        self.camera_offset = (x, z)
+        self.camera_height_m = z
+        self.camera_pitch_deg = float(CAMERA_PITCH_DEG)
+
+        # 低头一点：挡风玻璃位置高（约 2.7 m），垂直视场只有 ±29.5°，
+        # 不俯视的话约 5 m 以内的路面会掉出画面下缘——那正好是停车线，
+        # 车会「看不见」前方目标然后恢复巡航。
+        transform = carla.Transform(
+            carla.Location(x=x, z=z),
+            carla.Rotation(pitch=float(CAMERA_PITCH_DEG)),
+        )
+        self._camera = self.world.spawn_actor(bp, transform, attach_to=self._ego)
+        self._camera.listen(self._on_image)
+
+    def _attach_collision_sensor(self) -> None:
+        carla = self._carla
+        bps = self.world.get_blueprint_library()
+        bp = bps.find("sensor.other.collision")
+        self._collision_sensor = self.world.spawn_actor(
+            bp, carla.Transform(), attach_to=self._ego
+        )
+        self._collision_sensor.listen(self._on_collision)
+
+    # ------------------------------------------------------------ 回调
+
+    def _on_image(self, image: Any) -> None:
+        image.convert(self._carla.ColorConverter.Raw)
+        raw = np.frombuffer(image.raw_data, dtype=np.uint8)
+        bgra = raw.reshape((image.height, image.width, 4))
+        # CARLA 给的是 BGRA，转成 RGB 再交给模型
+        self._images.put(bgra[:, :, :3][:, :, ::-1].copy())
+
+    def _on_collision(self, event: Any) -> None:
+        self._collided = True
+
+    def _next_image(self, timeout_s: float = 5.0) -> np.ndarray:
+        """取本 tick 对应的那一帧。丢掉积压的旧帧，只留最新的。"""
+        try:
+            frame = self._images.get(timeout=timeout_s)
+        except queue.Empty as exc:
+            raise RuntimeError("等不到相机图像：检查 CARLA 是否在渲染、sensor_tick 设置") from exc
+        while not self._images.empty():
+            frame = self._images.get_nowait()
+        return frame
+
+    # ------------------------------------------------------------ 主循环接口
+
+    @property
+    def world_time(self) -> float:
+        """CARLA 仿真时间（秒）。所有对齐都用它，不用 time.time()。"""
+        return float(self.world.get_snapshot().timestamp.elapsed_seconds)
+
+    @property
+    def speed_mps(self) -> float:
+        v = self._ego.get_velocity()
+        return math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z)
+
+    @property
+    def ego(self) -> Any:
+        return self._ego
+
+    @property
+    def carla(self) -> Any:
+        """carla 模块句柄，场景搭建时要用（构造 Vector3D / Transform）。"""
+        return self._carla
+
+    def set_ego_speed(self, speed_mps: float) -> None:
+        """把自车初始速度设成给定值（proposal 的 3 / 5 / 8 m/s 扫描轴）。
+
+        CARLA 没有「直接设速度」的稳定接口，先试 set_target_velocity，
+        失败再退回一小段油门爬升。两种方式都会推进仿真，所以要在
+        ``mark_start()`` 之前调用。
+        """
+        if speed_mps <= 0:
+            return
+        carla = self._carla
+        fwd = self._ego.get_transform().get_forward_vector()
+        try:
+            self._ego.set_target_velocity(
+                carla.Vector3D(x=fwd.x * speed_mps, y=fwd.y * speed_mps, z=0.0)
+            )
+            self.world.tick()
+            return
+        except (AttributeError, RuntimeError):
+            pass
+
+        for _ in range(int(3.0 / self.delta_s)):
+            if self.speed_mps >= speed_mps * 0.95:
+                break
+            self._ego.apply_control(carla.VehicleControl(throttle=0.75))
+            self.world.tick()
+
+    def mark_start(self) -> None:
+        """把当前位置记为任务起点。场景搭完之后调用一次。"""
+        tf = self._ego.get_transform()
+        self._start_location = tf.location
+        self._start_forward = tf.get_forward_vector()
+
+    @property
+    def progress_m(self) -> float:
+        """沿起始朝向走过的距离（米）。弯道上不适用，本项目是直道。"""
+        if self._start_location is None:
+            return 0.0
+        loc = self._ego.get_transform().location
+        dx, dy = loc.x - self._start_location.x, loc.y - self._start_location.y
+        return max(dx * self._start_forward.x + dy * self._start_forward.y, 0.0)
+
+    def tick(self, action: Any) -> TickResult:
+        """应用一次控制并推进一个仿真步。"""
+        carla = self._carla
+        self._collided = False
+        self._ego.apply_control(
+            carla.VehicleControl(
+                throttle=float(action.throttle),
+                brake=float(action.brake),
+                steer=float(action.steer),
+            )
+        )
+        self.world.tick()
+        truth_distance, truth_target, truth_lateral = self.truth_distance_m()
+        truth_in_corridor = (
+            truth_lateral is not None and abs(truth_lateral) <= CORRIDOR_HALF_WIDTH_M
+        )
+
+        return TickResult(
+            timestamp=self.world_time,
+            frame=self._next_image(),
+            speed_mps=self.speed_mps,
+            truth_distance_m=truth_distance,
+            truth_target=truth_target,
+            truth_in_corridor=truth_in_corridor,
+            collision=self._collided,
+            progress_m=self.progress_m,
+        )
+
+    # ------------------------------------------------------------ 真值
+
+    def bumper_location(self) -> Any:
+        """前保险杠中点的世界坐标（proposal §4.2 的真值基准点）。"""
+        bbox = self._ego.bounding_box
+        return self._ego.get_transform().transform(
+            self._carla.Location(x=bbox.location.x + bbox.extent.x, y=bbox.location.y, z=0.0)
+        )
+
+    def nearest_candidates(
+        self, limit: Optional[int] = None
+    ) -> List[Tuple[float, str, float, int]]:
+        """保险杠前方所有候选目标的 (距离, 类型, 横向偏移, actor id)，按距离排序。
+
+        距离的口径是 proposal §4.2 的「前保险杠中点 → 最近目标点」：
+        把保险杠点变换到目标本地坐标系、夹到包围盒上再变换回来，得到的就是
+        包围盒表面上的最近点。这样测出来的是真正的间隔（clearance），
+        而不是到目标原点的中心距。
+
+        横向偏移是目标中心相对自车朝向的侧向距离，用于判断它在不在行驶走廊内
+        ——比图像像素 ROI 可靠得多：3 m 的偏在 60 m 外只差十几像素。
+
+        调试接口：调不通「真值到底在量谁」的时候直接把它打出来。
+        """
+        carla = self._carla
+        point = self.bumper_location()
+        ego_transform = self._ego.get_transform()
+        ego_fwd = ego_transform.get_forward_vector()
+        ego_right = ego_transform.get_right_vector()
+        ego_loc = ego_transform.location
+
+        rows: List[Tuple[float, str, float, int]] = []
+        seen: set[int] = set()
+
+        for actor in self._candidate_actors():
+            if actor.id == self._ego.id or actor.id in seen:
+                continue
+            seen.add(actor.id)
+
+            try:
+                if not actor.is_alive:      # 可能已被销毁
+                    continue
+                tf = actor.get_transform()
+                bbox = actor.bounding_box
+            except RuntimeError:
+                continue
+
+            dx, dy = tf.location.x - ego_loc.x, tf.location.y - ego_loc.y
+            # 只算正前方：用目标中心相对自车的朝向判断，避免把车后的目标算进来
+            if dx * ego_fwd.x + dy * ego_fwd.y <= 0.0:
+                continue
+            lateral = dx * ego_right.x + dy * ego_right.y
+
+            # ★ 必须传一个**全新的** Location。
+            #   carla.Transform.inverse_transform() 会原地修改传入的 Location
+            #   对象再返回它；直接传 point 的话，第一次循环就把 point 改成了
+            #   目标本地坐标，之后再算世界距离用的是被污染的局部坐标——
+            #   表现就是「真值永远不跟着目标走」。
+            try:
+                local = tf.inverse_transform(
+                    carla.Location(x=point.x, y=point.y, z=point.z)
+                )
+            except RuntimeError:
+                continue
+            lx = min(max(local.x, bbox.location.x - bbox.extent.x), bbox.location.x + bbox.extent.x)
+            ly = min(max(local.y, bbox.location.y - bbox.extent.y), bbox.location.y + bbox.extent.y)
+            lz = min(max(local.z, bbox.location.z - bbox.extent.z), bbox.location.z + bbox.extent.z)
+            nearest = tf.transform(carla.Location(x=lx, y=ly, z=lz))
+
+            distance = math.dist(
+                (point.x, point.y, point.z), (nearest.x, nearest.y, nearest.z)
+            )
+            if distance <= self.horizon_m:
+                rows.append((distance, str(actor.type_id), lateral, actor.id))
+
+        rows.sort(key=lambda row: row[0])
+        return rows[:limit] if limit else rows
+
+    def truth_distance_m(self) -> Tuple[Optional[float], Optional[str], Optional[float]]:
+        """前保险杠中点 → 最近目标表面的间隔，以及它的横向偏移。"""
+        rows = self.nearest_candidates(limit=1)
+        if not rows:
+            return None, None, None
+        distance, type_id, lateral, _ = rows[0]
+        return distance, type_id, lateral
+
+    def _candidate_actors(self) -> List[Any]:
+        """所有可能挡路的东西：地图自带车辆、行人、以及我们 spawn 的目标。"""
+        actors: List[Any] = []
+        for pattern in ("vehicle.*", "walker.*"):
+            actors.extend(self.world.get_actors().filter(pattern))
+        actors.extend(self._obstacles)
+        return actors
+
+    # ------------------------------------------------------------ 目标生成
+
+    def spawn_obstacle(
+        self,
+        offset_m: float = 50.0,
+        blueprint_id: str = "vehicle.audi.tt",
+        lateral_m: float = 0.0,
+    ) -> Any:
+        """在自车前方放一个目标，返回该 actor。
+
+        Args:
+            offset_m: 纵向距离（沿自车朝向）。
+            blueprint_id: CARLA 蓝图 id。
+            lateral_m: 横向偏移（米，正=右侧）。>0 时目标在车道外，
+                用来构造 ``obstacle_off_lane`` 场景。
+
+        默认用一辆车而不是货柜：预训练 YOLO 只认 COCO 80 类，
+        ``static.prop.container`` 不在里面，检测器会「看不见」它。
+        """
+        carla = self._carla
+        bps = self.world.get_blueprint_library()
+        bp = bps.find(blueprint_id)
+        bp.set_attribute("role_name", ROLE_TARGET)
+
+        transform = self._ego.get_transform()
+        fwd = transform.get_forward_vector()
+        right = transform.get_right_vector()
+        location = carla.Location(
+            x=transform.location.x + fwd.x * offset_m + right.x * lateral_m,
+            y=transform.location.y + fwd.y * offset_m + right.y * lateral_m,
+            z=transform.location.z + 0.5,
+        )
+
+        # 把 z 和朝向对齐到路面：否则道具会悬空，车辆会横在路上
+        rotation = None
+        try:
+            waypoint = self.world.get_map().get_waypoint(location, project_to_road=True)
+            location.z = waypoint.transform.location.z + 0.1
+            rotation = waypoint.transform.rotation
+        except RuntimeError:
+            pass  # 不在路上（比如停到人行道），保持原样
+
+        spawn_transform = (
+            carla.Transform(location, rotation) if rotation is not None else carla.Transform(location)
+        )
+        actor = self.world.spawn_actor(bp, spawn_transform)
+        # ★ 必须登记，否则真值距离看不到它
+        self._obstacles.append(actor)
+        return actor
+
+    def spawn_walker(self, forward_m: float, lateral_m: float) -> Any:
+        """在自车前方放一个行人，返回该 actor。
+
+        只负责摆到位置上；让它动是 scenario.py 的事。
+        """
+        carla = self._carla
+        bps = self.world.get_blueprint_library()
+        candidates = bps.filter("walker.pedestrian.*")
+        if not candidates:
+            raise RuntimeError("蓝图库里没有行人，检查 CARLA 版本")
+        walker_bp = candidates[0]
+        walker_bp.set_attribute("role_name", ROLE_TARGET)
+
+        transform = self._ego.get_transform()
+        fwd = transform.get_forward_vector()
+        right = transform.get_right_vector()
+        location = carla.Location(
+            x=transform.location.x + fwd.x * forward_m + right.x * lateral_m,
+            y=transform.location.y + fwd.y * forward_m + right.y * lateral_m,
+            z=transform.location.z + 0.5,
+        )
+        try:
+            waypoint = self.world.get_map().get_waypoint(location, project_to_road=True)
+            location.z = waypoint.transform.location.z + 0.1
+        except RuntimeError:
+            pass
+
+        actor = self.world.spawn_actor(walker_bp, carla.Transform(location))
+        self._obstacles.append(actor)
+        return actor
+
+    # ------------------------------------------------------------ 清理
+
+    def close(self) -> None:
+        for actor in [*self._obstacles, self._camera, self._collision_sensor, self._ego]:
+            if actor is not None:
+                try:
+                    actor.destroy()
+                except RuntimeError:
+                    pass
+        self._obstacles.clear()
+        self._camera = self._collision_sensor = self._ego = None
+
+        if self.world is not None:
+            settings = self.world.get_settings()
+            settings.synchronous_mode = False
+            settings.fixed_delta_seconds = None
+            settings.no_rendering_mode = False
+            self.world.apply_settings(settings)
+
+    def __enter__(self) -> "CarlaEnv":
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+

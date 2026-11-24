@@ -1,0 +1,23 @@
+# proposal §4.1：参数扫描用**单变量**或成对比较，不做全因子。
+# 本文件是那张表的可执行形式——每个 scan 指向一个场景，只变一个轴。
+name: scan_matrix
+description: 参数扫描表（不是场景，是「哪些轴各跑几遍」）
+scans:
+  - id: initial_speed
+    scenario: free_drive
+    vary:
+      ego.initial_speed_mps: [3, 5]
+    note: 8 m/s 保留给高速压力测试，不进常规扫描
+  - id: obstacle_position
+    scenario: straight_static
+    vary:
+      targets[0].offset_m: [30, 40, 60]
+  - id: pedestrian_trigger
+    scenario: pedestrian_crossing
+    vary:
+      targets[0].trigger_time_s: [5, 8, 12]
+  - id: lateral_offset
+    scenario: obstacle_off_lane
+    vary:
+      targets[0].lateral_m: [1.5, 3.0, 5.0]
+total_runs: 11

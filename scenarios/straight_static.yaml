@@ -1,0 +1,17 @@
+# 场景 = 考卷。proposal §4.1 的 straight_static。
+name: straight_static
+description: 前方 40 m 停放一辆车，验证减速—停车与停车间隔
+route_length_m: 0            # 0 = 本场景不要求跑完全程
+ego:
+  initial_speed_mps: 5
+targets:
+  - kind: vehicle
+    # ★ 必须是 YOLO 认得的 COCO 类（car / bus / truck / person …）。
+    #   换回 static.prop.container 的话 mock 还能跑，但 yolo_rule 会「看不见」。
+    blueprint: vehicle.audi.tt
+    offset_m: 40
+expect:
+  first_brake_distance_m: [8, 25]    # 首次刹车时的间隔
+  stopping_clearance_m: [0, 10]      # 停住时保险杠到车身的间隔
+  false_stop_count: 0
+  collision: false

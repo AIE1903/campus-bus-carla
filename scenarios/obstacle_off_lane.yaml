@@ -1,0 +1,16 @@
+# 场景 = 考卷。proposal §4.1 的 obstacle_off_lane。
+name: obstacle_off_lane
+description: 目标在车道外侧 3.0 m，系统不应减速或停车
+route_length_m: 120
+ego:
+  initial_speed_mps: 5
+targets:
+  - kind: vehicle
+    blueprint: vehicle.audi.tt
+    offset_m: 45
+    lateral_m: 3.0           # 走廊半宽 1.75 m → 这个偏出走廊
+expect:
+  false_stop_count: 0
+  collision: false
+  state: CRUISE              # 全程只允许 CRUISE
+  completed: true

@@ -1,0 +1,24 @@
+# 场景 = 考卷。proposal §4.1 的 pedestrian_crossing。
+name: pedestrian_crossing
+description: 行人于第 7 秒从车道右侧向左侧横穿，验证响应与恢复
+route_length_m: 0
+ego:
+  initial_speed_mps: 5
+targets:
+  - kind: pedestrian
+    # ★ trigger_time_s 是**相对本次运行起点**的秒数（由 ScenarioRuntime 换算），
+    #   不是 CARLA 的绝对 elapsed_seconds。
+    #   踩过的坑：第一版直接拿绝对时间去比（那个数是几千秒），于是「第 7 秒触发」
+    #   退化成「第 0 秒就触发」——行人 3.5 秒走完，车 10 秒后才到，路上空无一人。
+    #   场景照样 PASS，但一次检测、一次制动都没有，属于典型的「退化通过」。
+    #
+    # 三个数要一起调：offset 决定车多久到，trigger 决定人什么时候动，
+    # lateral 决定人在不在画面里（太靠路肩会出画或者被树挡住）。
+    offset_m: 45             # 横穿位置：自车前方 45 m
+    lateral_m: 2.5           # 起点在右侧 2.5 m
+    cross_to_lateral_m: -2.5 # 走到左侧 2.5 m
+    trigger_time_s: 7        # 第 7 秒开始动（相对运行起点）
+    speed_mps: 1.4           # 正常步行速度
+expect:
+  collision: false
+  false_stop_count: 0

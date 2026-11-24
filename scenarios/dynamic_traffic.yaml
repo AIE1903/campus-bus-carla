@@ -1,0 +1,20 @@
+# 场景 = 考卷。第五个场景：背景动态交通（不属于 proposal §4.1 的四类，是补充）。
+name: dynamic_traffic
+description: 车流由 Traffic Manager 自行驾驶，自车在真实扰动中完成 120 m
+route_length_m: 120
+ego:
+  initial_speed_mps: 5
+
+# ★ traffic 和 targets 是两回事：
+#   traffic 交给 Traffic Manager，不受控，只负责让世界"活起来"；
+#   targets 是我们精确摆放的受控目标（本场景不用）。
+traffic:
+  vehicles: 12
+  # ★ 行人暂时关掉。开着 AI 行人（controller.ai.walker）会让 CARLA 客户端
+  #   在收尾阶段原生崩溃（0xC0000409），这个坑还没排掉。先把车流跑稳。
+  pedestrians: 0
+  seed: 42                # 固定 seed，车流可复现
+
+expect:
+  collision: false
+  false_stop_count: 0     # 有车挡路时的停车不算误停（真值在走廊内）

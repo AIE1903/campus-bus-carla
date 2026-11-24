@@ -1,0 +1,25 @@
+# 运行产物：逐帧记录、截图，不要进仓库
+runs/
+data/
+
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.venv/
+.ipynb_checkpoints/
+
+# 模型权重：ultralytics 会自动下载，不必入库
+*.pt
+*.pth
+*.onnx
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+
+# 日志
+*.log

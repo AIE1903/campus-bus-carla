@@ -1,0 +1,172 @@
+"""指标单测：手算一个期望值再断言。没有测试的指标不可信。
+
+不需要 CARLA、不需要 GPU、不需要图像。
+"""
+
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from campus_vla.metrics import check_expectations, compute_metrics
+
+#: 一条完整的「巡航 → 减速 → 停车」序列，每帧 0.1 s
+#: (时刻, 状态, 真值距离)
+STOP_SEQUENCE = [
+    (0.0, "CRUISE", 16.0),
+    (0.1, "CRUISE", 15.0),
+    (0.2, "CRUISE", 14.0),
+    (0.3, "BRAKE", 13.0),
+    (0.4, "BRAKE", 10.0),
+    (0.5, "BRAKE", 6.0),
+    (0.6, "STOP", 5.0),
+    (0.7, "STOP", 5.0),
+    (0.8, "STOP", 5.0),
+    (0.9, "STOP", 5.0),
+    (1.0, "STOP", 5.0),
+]
+
+
+def _rec(ts, state, distance, *, collision=False, in_lane=True):
+    """造一条与 recorder 落盘格式一致的记录。"""
+    return {
+        "frame_timestamp": ts,
+        "cmd_timestamp": ts,
+        "state": state,
+        "obstacle": distance is not None,
+        "in_lane": in_lane,
+        "nearest_distance_m": distance,
+        "speed_mps": 0.0,
+        "collision": collision,
+    }
+
+
+def _records(sequence=STOP_SEQUENCE):
+    return [_rec(*row) for row in sequence]
+
+
+# ---------------------------------------------------------------- 核心指标
+
+def test_stop_sequence_metrics():
+    m = compute_metrics(_records())
+
+    assert m["stop_distance_m"] == 5.0
+    # 0.1 s 首次构成危险（≤15 m）→ 0.3 s 首次刹车 = 200 ms
+    assert m["brake_latency_ms"] == 200.0
+    assert m["false_stop_count"] == 0
+    assert m["collision"] is False
+    assert m["frame_count"] == len(STOP_SEQUENCE)
+
+
+def test_first_brake_distance_is_distance_at_brake_frame():
+    m = compute_metrics(_records())
+    assert m["brake_onset_distance_m"] == 13.0
+    assert m["hazard_onset_distance_m"] == 15.0
+
+
+def test_false_stop_is_counted():
+    """全程无危险却进 STOP —— 必须被计成误停。"""
+    sequence = [
+        (0.0, "CRUISE", None),
+        (0.1, "STOP", None),
+        (0.2, "STOP", None),
+        (0.3, "CRUISE", None),
+    ]
+    m = compute_metrics([_rec(*row) for row in sequence])
+    assert m["false_stop_count"] == 1
+    assert m["stop_episode_count"] == 1
+
+
+def test_off_lane_obstacle_is_not_a_hazard():
+    """障碍物在车道外时不算危险，此时的停车属于误停。"""
+    sequence = [
+        (0.0, "CRUISE", 10.0),
+        (0.1, "STOP", 10.0),
+        (0.2, "STOP", 10.0),
+    ]
+    records = [_rec(ts, state, dist, in_lane=False) for ts, state, dist in sequence]
+    assert compute_metrics(records)["false_stop_count"] == 1
+
+
+def test_collision_from_event_field():
+    records = _records() + [_rec(1.1, "STOP", 0.4, collision=True)]
+    m = compute_metrics(records)
+    assert m["collision"] is True
+    assert m["collision_source"] == "carla_event"
+
+
+def test_ground_truth_source_is_reported():
+    """nearest_distance_m 是 CARLA 真值 → ground_truth；只有退化到 distance_m 才算感知估计。"""
+    assert compute_metrics(_records())["data_source"] == "ground_truth"
+
+    records = _records()
+    for rec in records:                       # 去掉真值字段，退化成感知估计值
+        rec["distance_m"] = rec.pop("nearest_distance_m")
+    assert compute_metrics(records)["data_source"] == "perception_estimated"
+
+
+def test_empty_records_raise():
+    with pytest.raises(ValueError):
+        compute_metrics([])
+
+
+# ---------------------------------------------------------------- 期望校验
+
+def test_expectations_pass_for_bundled_scenario():
+    yaml = pytest.importorskip("yaml")  # noqa: F841  仅在装了 PyYAML 时跑
+
+    from campus_vla.scenarios import load
+
+    scenario = load("straight_static")
+    checks = check_expectations(compute_metrics(_records()), scenario["expect"])
+
+    assert checks, "应当读到 straight_static.yaml 的 expect"
+    assert all(c["ok"] for c in checks), checks
+
+
+def test_unknown_expect_key_is_skipped():
+    checks = check_expectations({"collision": False}, {"no_such_key": 1})
+    assert len(checks) == 1 and checks[0]["ok"] is True
+
+
+def test_range_expectation_fails_when_out_of_range():
+    checks = check_expectations({"stopping_clearance_m": 99.0}, {"stopping_clearance_m": [0, 5]})
+    assert checks[0]["ok"] is False
+
+
+def test_stopping_clearance_and_stop_distance_are_same_value():
+    """两个名字指向同一个量：新名对 proposal，旧名兼容老场景 yaml。"""
+    m = compute_metrics(_records())
+    assert m["stopping_clearance_m"] == m["stop_distance_m"] == 5.0
+
+
+def test_task_completion_requires_route_length():
+    """不给 route_length 就不算完成率，避免凭空判分。"""
+    m = compute_metrics(_records())
+    assert m["completed"] is None and m["completion_ratio"] is None
+
+
+def test_task_completion_reaches_route_end():
+    records = []
+    for i in range(11):
+        rec = _rec(i * 0.1, "CRUISE", None)
+        rec["truth_progress_m"] = i * 12.0        # 0 → 120 m
+        records.append(rec)
+    m = compute_metrics(records, route_length_m=120.0)
+    assert m["completed"] is True
+    assert m["completion_ratio"] == 1.0
+    assert m["completion_time_s"] == 1.0
+
+
+def test_task_completion_stopped_short():
+    records = []
+    for i in range(11):
+        rec = _rec(i * 0.1, "CRUISE", None)
+        rec["truth_progress_m"] = i * 5.0         # 只走了 50 m
+        rec["truth_speed_mps"] = 0.0 if i > 5 else 4.0
+        records.append(rec)
+    m = compute_metrics(records, route_length_m=120.0)
+    assert m["completed"] is False
+    assert m["completion_reason"] == "stopped"
