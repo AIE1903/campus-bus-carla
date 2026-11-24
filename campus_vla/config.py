@@ -11,10 +11,24 @@ CARLA_HOST = "127.0.0.1"
 CARLA_PORT = 2000
 CARLA_TIMEOUT_S = 20.0
 
+#: 校园地图的资产路径（在 CARLA 里的完整路径）
+CAMPUS_MAP = "map_package/Maps/LG600/LG600"
+
+#: 本项目的目标地图。服务端不在这张图上时，world.py 会打印醒目警告。
+EXPECTED_MAP = CAMPUS_MAP
+
 #: 同步模式必须固定步长：两次跑要能跑出同一条轨迹，否则评估没有意义
 FIXED_DELTA_S = 0.05        # 20 Hz
 
-#: 默认加载的地图。None = 用服务端当前已加载的地图（自定义地图必须这样）
+#: 要切换地图时传什么。
+#:
+#: ★ 必须传 None，让服务端自己带着地图启动。**不要**写 "LG600"：
+#:   CARLA 的 load_world() 只会在 /Game/Carla/Maps/ 下找短名，
+#:   自定义地图不在那儿，找不到就会一直等到超时（实测踩过）。
+#:
+#: 启动命令：
+#:   UE4Editor.exe <uproject> /Game/map_package/Maps/LG600/LG600 ^
+#:       -game -carla-server -windowed -ResX=960 -ResY=540 -quality-level=Low
 TOWN = None
 
 # ---------- 相机 ----------

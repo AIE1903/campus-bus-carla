@@ -36,6 +36,7 @@ from ..config import (
     CARLA_PORT,
     CARLA_TIMEOUT_S,
     CORRIDOR_HALF_WIDTH_M,
+    EXPECTED_MAP,
     FIXED_DELTA_S,
     OBSTACLE_HORIZON_M,
     TOWN,
@@ -92,6 +93,7 @@ class CarlaEnv:
         self.client = carla.Client(host, port)
         self.client.set_timeout(timeout_s)
         self.world = self.client.load_world(town) if town else self.client.get_world()
+        self._check_map()
 
         self._images: "queue.Queue[np.ndarray]" = queue.Queue()
         self._collided = False
@@ -120,6 +122,22 @@ class CarlaEnv:
         self.world.tick()
 
     # ------------------------------------------------------------ 构造
+
+    def _check_map(self) -> None:
+        """确认服务端在不在本项目期望的地图上。
+
+        自定义地图不能用 load_world("LG600") 加载（CARLA 只在 /Game/Carla/Maps/
+        下找短名，找不到会一直等到超时），所以地图是靠服务端启动参数指定的。
+        这里只做检查 + 提醒，不阻断——想用官方图跑算法也能跑。
+        """
+        name = str(self.world.get_map().name)
+        if EXPECTED_MAP and EXPECTED_MAP not in name:
+            print(
+                f"⚠️  当前地图是 {name}，不是预期的 {EXPECTED_MAP}。\n"
+                f"    要用校园图，请带地图路径启动服务端：\n"
+                f"    UE4Editor.exe <uproject> /Game/{EXPECTED_MAP} -game -carla-server\n"
+                f"    （不指定 --town 时会使用服务端当前地图）"
+            )
 
     def _apply_settings(self, render: bool) -> None:
         settings = self.world.get_settings()
