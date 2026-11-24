@@ -53,33 +53,58 @@ pip install carla==0.9.16        # 版本必须和服务器一致
 python scripts/run_demo.py --town Town10HD_Opt --scenario free_drive --adapter yolo_rule
 ```
 
-#### 校园图能不能分发给队友（已验证：目前不行）
+#### 校园图能不能分发给队友（已验证：可以）
 
-结论先说：**cook 出来的地图，在官方 0.9.16 打包版上加载不进去。**
+**结论：我们打了一个不依赖源码的独立包，校园图在里面能正常跑。**
+（证据：`runs/campus_map/package_campus_works.png`，那是打包版的窗口截图）
 
-验证过程（`runs/campus_map/packaged_*.png` 有截图）：
+做法是 `make package` 打一个和官方下载包同类的独立目录：
 
-1. 用 `-run=Cook` 把地图 cook 出来 → 220 MB / 698 个文件，成功
-2. 拷进官方打包版 `CARLA_0.9.16/CarlaUE4/Content/map_package`
-3. `client.get_available_maps()` **能列出 `LG600`**（资源被发现了）
-4. 但启动后画面是 **Town10HD**，不是校园；三种参数形式
-   （位置参数全路径 / `-map=` / 短名 `LG600`）都是同一结果
-5. 对照组：用打包版自带的 `/Game/Carla/Maps/Town05` 启动 → **正常加载 Town05**
-   → 说明地图参数是生效的，问题出在我们的地图资源本身
+```powershell
+D:\carla\_build.bat package        # 内部调 Util\BuildTools\Package.bat
+```
 
-**原因**：本仓库用的 CARLA 源码是 `ue4-dev @ 33441fe`，比 0.9.16 发行版**新**。
-cook 出来的资源带的是新版本的包格式，0.9.16 的打包程序读不了。
-客户端 API 版本也对不上（`33441fe` vs `0.9.16`），连 RPC 都会断言失败。
+产物在 `D:\carla\Build\UE4Carla\<version>\WindowsNoEditor\`，**16.6 GB / 32175 个文件**，
+带 `CarlaUE4.exe` 和 `CarlaUE4-Win64-Shipping.exe`，**不需要 UE4、不需要源码**。
 
-**所以现在只有两条路**：
+⚠️ 打包时踩过的三个坑：
 
-| 方案 | 队友要下多少 | 代价 |
+1. **仓库没有 git tag** → `Package.bat` 取不到版本号直接退出。
+   已给 `Package.bat` 加了兜底版本号，也打了本地 tag。
+2. **32 个并行编译打爆 15.3 GB 内存**（`C3859` / `C1076`）。
+   已写 `D:\UE4\Engine\Saved\UnrealBuildTool\BuildConfiguration.xml` 限制
+   `MaxParallelActions=8`。
+3. **自定义地图默认不会被打进包里**。`Config/DefaultGame.ini` 的 `MapsToCook`
+   只列了 Town01–Town10HD，已补上我们这张图。
+
+但即使加了 `MapsToCook`，打包流程**仍然不会自动带上 `.xodr`**——它不是 UE 资源。
+所以装地图必须两步，缺一不可：
+
+```powershell
+python scripts/install_campus_map.py --carla-root "D:\carla\Build\UE4Carla\<version>\WindowsNoEditor"
+```
+
+| 步骤 | 装什么 | 装不上的症状 |
 |---|---|---|
-| A. 用与我们一致的源码自行编译 | 约 100 GB + 数小时 | 已验证可行，但重 |
-| B. 用官方 0.9.16 打包版 + 官方地图 | 18 GB | 只能跑算法，**没有校园图** |
+| 1 | cooked 的 `map_package/` → `Content/` | 地图根本找不到，回退默认图 |
+| 2 | `LG600.xodr` → `Content/map_package/Maps/LG600/OpenDrive/` | `load_world()` 报 **`unable to parse the OpenDRIVE XML string`** |
 
-彻底解决要么把这份 cooked 地图用 0.9.16 的源码重 cook 一遍，要么用本仓库的源码
-`make package` 打一个配套的包分发出去（体积约 15–20 GB）。两种都还没做。
+第 2 步是这次卡最久的点：地图文件都在、`get_available_maps()` 也能列出 `LG600`，
+但一加载就报 OpenDRIVE 解析失败，然后回退到 Town10HD。
+
+**启动方式**（打包版的命令行地图参数实测不生效，要用 API 切图）：
+
+```powershell
+# 1. 起服务端（会先加载默认图）
+& "...\WindowsNoEditor\CarlaUE4\Binaries\Win64\CarlaUE4-Win64-Shipping.exe" `
+    -carla-server -windowed -ResX=960 -ResY=540 -quality-level=Low
+
+# 2. 用 Python 切到校园图
+python -c "import carla; c=carla.Client('127.0.0.1',2000); c.set_timeout(240); w=c.load_world('LG600'); print(w.get_map().name)"
+```
+
+> 官方 0.9.16 打包版**装不了**这张图：它和我们的源码版本不同（`0.9.16` vs
+> `33441fe`），cooked 资源格式不兼容。队友要么用我们打的这个包，要么自己编源码。
 
 ### 3. 跑一次闭环
 
