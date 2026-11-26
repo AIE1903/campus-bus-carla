@@ -259,6 +259,20 @@ D:\carla\env312\Scripts\python.exe scripts\run_eval.py runs\<run_id>
 全部通过:  True
 ```
 
+五个场景的当前状态（2026-11-26，源码版构建上实测）：
+
+| 场景 | 结果 | 备注 |
+|---|---|---|
+| `free_drive` | ✅ | 120 m，0 次误停 |
+| `straight_static` | ✅ | 停车间隔 2.2 m |
+| `obstacle_off_lane` | ✅ | 正确忽略道外目标 |
+| `dynamic_traffic` | ✅ | TM 驱动 12 辆背景车 |
+| `pedestrian_crossing` | ✅ | 误停 0；但**未跑完全程**（87 m），见仓库 README 的「已知限制」 |
+
+> `false_stop_count` 的口径在 2026-11-26 改过：判误停时会**回看停车前 5 秒**。
+> 行人横穿时车从 4 m/s 刹停要约 4 秒，停稳那一刻行人已走出走廊，只看停车窗口会误判。
+> 如果你用的是旧版本代码，`pedestrian_crossing` 会显示 1 次误停。
+
 可选脚本：
 
 | 脚本 | 用途 |

@@ -346,12 +346,37 @@ Set-Content x.md -Value $t -Encoding UTF8
 campus_vla/          代码（见上面「结构」）
 scenarios/           场景即考卷
 scripts/             run_demo / run_eval / summarize_run / annotate_run /
-                     calibrate_camera / camera_geometry / 地图导入工具
-docs/                campus-import-report.md（地图导入全流程）
+                     calibrate_camera / camera_geometry / check_encoding / 地图导入工具
+docs/                DEPLOY.md（部署指南）
+                     campus-import-report.md（地图导入全流程）
                      vla-contract.md（为什么要这层契约）
-tests/               纯 Python 单测，不需要 CARLA（38 个）
+tests/               纯 Python 单测，不需要 CARLA（46 个）
 maps/                LG600.xodr（路网）+ LG600_environment.fbx（几何源文件）
 ```
+
+---
+
+## 改代码时请同步文档
+
+**改了文件就要检查对应的 README**，否则文档会和代码对不上（本项目已经吃过一次亏：
+README 被编码工具弄坏，且场景结果一度和实际不符）。
+
+| 你改了什么 | 必须同步哪些文档 |
+|---|---|
+| `campus_vla/metrics.py`（指标口径、字段名） | 本 README「指标」表 + `docs/DEPLOY.md` 第 8 步参考值 + 团队仓库 README 的结果表 |
+| `campus_vla/config.py`（相机、速度、阈值） | 本 README「相机怎么装的」+ `maps/README.md` 里相关参数 |
+| `campus_vla/sim/world.py`（地图路径、真值口径、相机安装） | 本 README「结构」+ `docs/campus-import-report.md` |
+| `scenarios/*.yaml`（新增/修改场景） | 本 README「场景」表 + 团队仓库 `scenarios/README.md` |
+| `scripts/install_campus_map.py`、地图产物 | `docs/DEPLOY.md` 第 3–4 步 + GitHub Release 说明 |
+| 新增/删除任何文档 | 本 README 的「目录」章节 |
+| 任何改动 | 提交前跑 `python scripts/check_encoding.py` 和 `pytest`（46 条） |
+
+两条硬规矩：
+
+1. **改了行为就改数字。** 文档里的指标、体积、耗时都是实测值，代码一变就可能过期；
+   写"约 X"时要能被复现，不能凭印象。
+2. **拿不准就写"未验证"。** 宁可标 ⚠️，也不要把"应该行"写成"已验证"
+   （本项目在"官方包能不能加载地图"上就是这么翻车的，见 `docs/DEPLOY.md` 第 7.5 节）。
 
 ## 换一个 VLA
 

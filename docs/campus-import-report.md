@@ -26,6 +26,11 @@
 Traffic Manager 也认了我们的路网：加载时能读到
 `map_package/Maps/LG600/TM/LG600.bin`。
 
+> ⚠️ 上面这组数是**导入当天（11-18）的第一次闭环**，相机和停车阈值后来都调过，
+> 所以数字与现在不同（停车间隔现在约 2.2 m，测距偏差约 0.9 m）。
+> **当前指标与五个场景的通过情况以仓库根目录 [`README.md`](../README.md) 为准**，
+> 本文只负责记录「地图导入」这件事本身。
+
 环境截图：`runs/campus_map/` 下 `campus_road_eye.jpg`、`campus_street.jpg`、
 `campus_aerial.jpg`。
 
