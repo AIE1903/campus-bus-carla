@@ -263,7 +263,7 @@ recorder.write(result, action)
 | `stopping_clearance_m` | 前保险杠中点 → 最近目标**表面**（不是中心距） |
 | `brake_latency_ms` | 危险出现 → 下达减速指令 |
 | `brake_to_standstill_ms` | 下达指令 → 真正停住 |
-| `false_stop_count` | 无真实危险的停车次数 |
+| `false_stop_count` | 无真实危险的停车次数。**回看 5 秒**：停车前的制动过程里出现过走廊内的目标，就算合法停车（行人横穿时车停稳那一刻人已经走过，只看停车窗口会误判） |
 | `collision` | CARLA 碰撞事件（不用距离阈值代理） |
 | `first_detection_distance_m` | 感知第一次报出目标时真值有多远 |
 | `perception_error_m_*` | 测距偏差（感知 − 真值） |
@@ -290,7 +290,7 @@ recorder.write(result, action)
 | `straight_static` | ✅ 通过 |
 | `obstacle_off_lane` | ✅ 通过（120.1 m，正确忽略道外目标） |
 | `dynamic_traffic` | ✅ 通过（120.2 m） |
-| `pedestrian_crossing` | ⚠️ 未通过：误停 1 次，首次检测偏晚（7.7 m） |
+| `pedestrian_crossing` | ✅ 通过（误停 0，停车间隔 3.25 m）。但**未跑完全程**（87 m，`ran_out_of_time`）——见「已知限制」 |
 
 ---
 
@@ -315,12 +315,28 @@ recorder.write(result, action)
 
 - **CARLA 0.9.16 没有 bus 蓝图**：用 `european_hgv`（7.94×2.89×3.46 m）当校巴替身
 - **近距离盲区约 2.2 m**：目标贴到车头后相机会看不见，靠「近距离丢失 = 锁死制动」处理
-- **锁死 10 秒后会重新试探**：给横穿行人场景留的恢复通道；静态障碍场景会再往前挪
+- **锁死 10 秒后才重新试探**：这是有意的保守设计——盲区里看不见目标时，
+  宁可多停也不敢往前挪（早期版本「保持上次距离」会让车以 0.7 m/s 一路蹭到贴死）。
+  代价是**行人横穿场景跑不完全程**（实测 87 m / 应跑 120 m，`ran_out_of_time`）：
+  行人 12 秒就过去了，车却要停到 22 秒。想改掉需要近场传感器或更广的俯视相机。
 - **YOLO 只认 COCO 80 类**：货柜、路障认不出来，场景里的障碍物必须是车/行人/自行车
 - **远距离测距不准**：误差随距离增长，15 m 内可信
 - **语义分割不可用**：导入的网格全部归在 `Terrain` 一类
 - **行人 AI 导航不可用**：缺 `FBX2OBJ.exe`，`controller.ai.walker` 用不了
 - **推理和 CARLA 抢 GPU**：8 GB 显存只能跑 CARLA + 小模型
+
+### 开发注意：别用 PowerShell 改含中文的文件
+
+在 Windows 上这样写会把 UTF-8 当 GBK 读、再以 UTF-8 写回，中文全变成
+「合法但错误」的乱码字形，**git 看不出任何异常**：
+
+```powershell
+$t = Get-Content x.md -Raw      # ← 按系统 ANSI 解码，中文已错
+Set-Content x.md -Value $t -Encoding UTF8
+```
+
+本仓库的 README 就这样被弄坏过一次（275 个乱码字）。改文档请用编辑器或 `edit` 工具；
+提交前跑一下 `python scripts/check_encoding.py`，`tests/test_docs_encoding.py` 也会拦。
 
 ---
 

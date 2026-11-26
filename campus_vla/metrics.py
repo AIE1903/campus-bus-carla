@@ -83,6 +83,38 @@ def _episodes(flags: Sequence[bool]) -> List[Tuple[int, int]]:
     return episodes
 
 
+#: 判「这次停车是不是误停」时往回看多久（秒）
+FALSE_STOP_LOOKBACK_S = 5.0
+
+
+def _stop_had_real_hazard(
+    hazards: Sequence[bool],
+    ts: Sequence[float],
+    begin: int,
+    end: int,
+    lookback_s: float = FALSE_STOP_LOOKBACK_S,
+) -> bool:
+    """这次停车是否由**真实危险**引起（停车窗口内，或它之前的制动过程里）。
+
+    为什么不能只看停车窗口：
+        行人横穿时，车从 4 m/s 刹停要约 4 秒。等车真正停住，行人已经走出走廊，
+        于是停车窗口内一帧「危险」都没有，这次停车就被判成「误停」——
+        但那明明是因为有人横穿才停的。
+
+        反过来，真正的误停（路上本来就没东西）在停车前也不会有危险帧，
+        所以回看不会把误停洗白。
+    """
+    if any(hazards[begin:end + 1]):
+        return True
+    t_begin = ts[begin]
+    j = begin - 1
+    while j >= 0 and (t_begin - ts[j]) <= lookback_s:
+        if hazards[j]:
+            return True
+        j -= 1
+    return False
+
+
 def _first_distance(dists: Sequence[Optional[float]], begin: int, end: int) -> Optional[float]:
     for i in range(begin, end + 1):
         if dists[i] is not None:
@@ -138,7 +170,9 @@ def compute_metrics(
 
     # ---- 1) 停车间隔（stopping clearance）----
     stop_eps = _episodes([s == "STOP" for s in states])
-    true_stop_eps = [ep for ep in stop_eps if any(hazards[ep[0]: ep[1] + 1])]
+    true_stop_eps = [
+        ep for ep in stop_eps if _stop_had_real_hazard(hazards, ts, ep[0], ep[1])
+    ]
     clearance: Optional[float] = None
     for begin, end in (true_stop_eps or stop_eps):
         clearance = _first_distance(dists, begin, end)
@@ -196,7 +230,9 @@ def compute_metrics(
                 max_decel = decel
 
     # ---- 3) 误停 ----
-    false_stop_eps = [ep for ep in stop_eps if not any(hazards[ep[0]: ep[1] + 1])]
+    false_stop_eps = [
+        ep for ep in stop_eps if not _stop_had_real_hazard(hazards, ts, ep[0], ep[1])
+    ]
     false_stop_ms = sum((ts[end] - ts[begin]) * 1000.0 for begin, end in false_stop_eps)
 
     # ---- 4) 碰撞 ----

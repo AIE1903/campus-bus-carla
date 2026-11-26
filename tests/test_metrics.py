@@ -90,6 +90,41 @@ def test_off_lane_obstacle_is_not_a_hazard():
     assert compute_metrics(records)["false_stop_count"] == 1
 
 
+def test_stop_after_pedestrian_left_is_not_a_false_stop():
+    """行人横穿：刹车时人在走廊内，等车停稳人已经走出走廊。
+
+    这类「因真实危险而停、但停住那一帧危险已消失」的停车不该算误停。
+    回归测试：`pedestrian_crossing` 曾因此被判 1 次误停。
+    """
+    sequence = [
+        (0.0, "CRUISE", 12.0, True),
+        (0.1, "BRAKE", 8.0, True),
+        (0.2, "BRAKE", 5.5, True),
+        (0.3, "STOP", 3.4, False),   # 停稳时人已走过
+        (0.4, "STOP", 3.4, False),
+        (0.5, "STOP", 3.4, False),
+    ]
+    records = [_rec(ts, st, d, in_lane=il) for ts, st, d, il in sequence]
+    m = compute_metrics(records)
+    assert m["false_stop_count"] == 0
+    assert m["stop_episode_count"] == 1
+
+
+def test_stop_long_after_hazard_is_still_a_false_stop():
+    """危险早就消失、很久之后才停 —— 仍然算误停。
+
+    回看窗口是有限的（5 s），不能把「路上空了半天才无故停车」洗白。
+    """
+    sequence = [
+        (0.0, "CRUISE", 12.0, True),    # 有危险
+        (3.0, "CRUISE", 30.0, False),   # 危险早已离开
+        (8.0, "STOP", 40.0, False),     # 8 s 后无故停车
+        (8.1, "STOP", 40.0, False),
+    ]
+    records = [_rec(ts, st, d, in_lane=il) for ts, st, d, il in sequence]
+    assert compute_metrics(records)["false_stop_count"] == 1
+
+
 def test_collision_from_event_field():
     records = _records() + [_rec(1.1, "STOP", 0.4, collision=True)]
     m = compute_metrics(records)
