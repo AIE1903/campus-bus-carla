@@ -346,7 +346,8 @@ Set-Content x.md -Value $t -Encoding UTF8
 campus_vla/          代码（见上面「结构」）
 scenarios/           场景即考卷
 scripts/             run_demo / run_eval / summarize_run / annotate_run /
-                     calibrate_camera / camera_geometry / check_encoding / 地图导入工具
+                     calibrate_camera / camera_geometry / check_encoding / check_links /
+                     地图导入工具
 docs/                DEPLOY.md（部署指南）
                      campus-import-report.md（地图导入全流程）
                      vla-contract.md（为什么要这层契约）
@@ -369,7 +370,7 @@ README 被编码工具弄坏，且场景结果一度和实际不符）。
 | `scenarios/*.yaml`（新增/修改场景） | 本 README「场景」表 + 团队仓库 `scenarios/README.md` |
 | `scripts/install_campus_map.py`、地图产物 | `docs/DEPLOY.md` 第 3–4 步 + GitHub Release 说明 |
 | 新增/删除任何文档 | 本 README 的「目录」章节 |
-| 任何改动 | 提交前跑 `python scripts/check_encoding.py` 和 `pytest`（46 条） |
+| 任何改动 | 提交前跑 `python scripts/check_encoding.py`、`python scripts/check_links.py` 和 `pytest`（47 条） |
 
 两条硬规矩：
 

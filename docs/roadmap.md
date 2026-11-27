@@ -1,6 +1,7 @@
 # 提案 vs 现状：对照、Gap 与改进方向
 
-> 对照对象：[`docs/proposal.md`](proposal.md)（v2 · 2026-10-30 · Godot 线）
+> 对照对象：[提案 v2](https://github.com/AIE1903/aie1903-campus-bus/blob/main/docs/proposal.md)
+> （2026-10-30 · Godot 线）。提案文件留在 D 岗位仓库 `aie1903-campus-bus`，不搬过来。
 > 现状：`AIE1903/campus-bus-carla`（CARLA 线，2026-11-27）
 > 用途：组会讨论材料。**不含「完善测试场景」这类执行项**。
 > 最后更新：2026-11-27（补充多帧时序、BEV、路径规划、VLA、传感器、工作量估算）

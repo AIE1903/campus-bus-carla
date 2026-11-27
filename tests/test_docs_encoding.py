@@ -42,3 +42,19 @@ def test_readme_has_chinese() -> None:
     text = (ROOT / "README.md").read_text(encoding="utf-8")
     cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
     assert cjk > 1000, f"README 汉字数只有 {cjk}，疑似编码损坏"
+
+
+def test_relative_links_resolve() -> None:
+    """文档之间的相对链接必须指向真实存在的文件。
+
+    出过一次：`roadmap.md` 指向 `proposal.md`，但那个文件在另一个仓库，
+    Markdown 里看着像链接，点开是 404。
+    """
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "check_links.py")],
+        capture_output=True, text=True, encoding="utf-8",
+    )
+    assert result.returncode == 0, f"存在断链：\n{result.stdout}\n{result.stderr}"
