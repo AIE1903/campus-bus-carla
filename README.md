@@ -351,7 +351,10 @@ scripts/             run_demo / run_eval / summarize_run / annotate_run /
 docs/                DEPLOY.md（部署指南）
                      campus-import-report.md（地图导入全流程）
                      vla-contract.md（为什么要这层契约）
-tests/               纯 Python 单测，不需要 CARLA（46 个）
+                     roadmap.md（提案 vs 现状、gap、各方向的成本与风险）
+                     meeting-onepager.md（组会一页纸）
+                     meeting-2026-11-27.md（11.27 组会纪要，任务与负责人）
+tests/               纯 Python 单测，不需要 CARLA（47 个）
 maps/                LG600.xodr（路网）+ LG600_environment.fbx（几何源文件）
 ```
 
