@@ -1,0 +1,150 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<OpenDRIVE>
+  <header revMajor="1" revMinor="4" name="undergarden" version="1.0" date="2026-11-27" north="0" south="0" east="0" west="0">
+    <vendor vendorName="AIE1903"/>
+  </header>
+  <road name="undergarden_1" length="1795.404" id="1" junction="-1">
+    <link/>
+    <type s="0.000" type="town"/>
+    <planView>
+      <geometry s="0.000" x="-1789.900" y="1067.100" hdg="-0.006087" length="101.862">
+        <line/>
+      </geometry>
+      <geometry s="101.862" x="-1688.040" y="1066.480" hdg="-0.062217" length="206.670">
+        <line/>
+      </geometry>
+      <geometry s="308.532" x="-1481.770" y="1053.630" hdg="0.089352" length="198.020">
+        <line/>
+      </geometry>
+      <geometry s="506.552" x="-1284.540" y="1071.300" hdg="-0.158463" length="182.446">
+        <line/>
+      </geometry>
+      <geometry s="688.998" x="-1104.380" y="1042.510" hdg="0.047350" length="106.269">
+        <line/>
+      </geometry>
+      <geometry s="795.267" x="-998.230" y="1047.540" hdg="-0.908293" length="51.049">
+        <line/>
+      </geometry>
+      <geometry s="846.316" x="-966.830" y="1007.290" hdg="0.112523" length="135.547">
+        <line/>
+      </geometry>
+      <geometry s="981.863" x="-832.140" y="1022.510" hdg="0.065019" length="274.420">
+        <line/>
+      </geometry>
+      <geometry s="1256.283" x="-558.300" y="1040.340" hdg="0.333172" length="176.919">
+        <line/>
+      </geometry>
+      <geometry s="1433.202" x="-391.110" y="1098.200" hdg="-0.040710" length="97.301">
+        <line/>
+      </geometry>
+      <geometry s="1530.502" x="-293.890" y="1094.240" hdg="0.004898" length="46.961">
+        <line/>
+      </geometry>
+      <geometry s="1577.463" x="-246.930" y="1094.470" hdg="-0.081453" length="148.593">
+        <line/>
+      </geometry>
+      <geometry s="1726.056" x="-98.830" y="1082.380" hdg="-0.100243" length="69.348">
+        <line/>
+      </geometry>
+    </planView>
+    <elevationProfile>
+      <elevation s="0.000" a="4.260" b="0.087864" c="0.0" d="0.0"/>
+      <elevation s="101.862" a="13.210" b="-0.000532" c="0.0" d="0.0"/>
+      <elevation s="308.532" a="13.100" b="-0.001060" c="0.0" d="0.0"/>
+      <elevation s="506.552" a="12.890" b="0.001370" c="0.0" d="0.0"/>
+      <elevation s="688.998" a="13.140" b="-0.000471" c="0.0" d="0.0"/>
+      <elevation s="795.267" a="13.090" b="0.000392" c="0.0" d="0.0"/>
+      <elevation s="846.316" a="13.110" b="-0.000664" c="0.0" d="0.0"/>
+      <elevation s="981.863" a="13.020" b="-0.028861" c="0.0" d="0.0"/>
+      <elevation s="1256.283" a="5.100" b="-0.005313" c="0.0" d="0.0"/>
+      <elevation s="1433.202" a="4.160" b="-0.013361" c="0.0" d="0.0"/>
+      <elevation s="1530.502" a="2.860" b="-0.019591" c="0.0" d="0.0"/>
+      <elevation s="1577.463" a="1.940" b="-0.007134" c="0.0" d="0.0"/>
+      <elevation s="1726.056" a="0.880" b="0.002596" c="0.0" d="0.0"/>
+    </elevationProfile>
+    <lateralProfile/>
+    <lanes>
+      <laneSection s="0.000">
+        <left>
+        <lane id="1" type="driving" level="false">
+          <width sOffset="0.0" a="3.5" b="0.0" c="0.0" d="0.0"/>
+          <roadMark sOffset="0.0" type="broken" weight="standard" color="standard" width="0.15" laneChange="both"/>
+          <speed sOffset="0.0" max="13.89" unit="m/s"/>
+        </lane>
+        <lane id="2" type="driving" level="false">
+          <width sOffset="0.0" a="3.5" b="0.0" c="0.0" d="0.0"/>
+          <roadMark sOffset="0.0" type="broken" weight="standard" color="standard" width="0.15" laneChange="both"/>
+          <speed sOffset="0.0" max="13.89" unit="m/s"/>
+        </lane>
+        </left>
+        <center>
+          <lane id="0" type="none" level="false">
+            <roadMark sOffset="0.0" type="solid" weight="standard" color="standard" width="0.20" laneChange="none"/>
+          </lane>
+        </center>
+        <right>
+        <lane id="-1" type="driving" level="false">
+          <width sOffset="0.0" a="3.5" b="0.0" c="0.0" d="0.0"/>
+          <roadMark sOffset="0.0" type="broken" weight="standard" color="standard" width="0.15" laneChange="both"/>
+          <speed sOffset="0.0" max="13.89" unit="m/s"/>
+        </lane>
+        <lane id="-2" type="driving" level="false">
+          <width sOffset="0.0" a="3.5" b="0.0" c="0.0" d="0.0"/>
+          <roadMark sOffset="0.0" type="broken" weight="standard" color="standard" width="0.15" laneChange="both"/>
+          <speed sOffset="0.0" max="13.89" unit="m/s"/>
+        </lane>
+        </right>
+      </laneSection>
+    </lanes>
+  </road>
+  <road name="undergarden_2" length="191.096" id="2" junction="-1">
+    <link/>
+    <type s="0.000" type="town"/>
+    <planView>
+      <geometry s="0.000" x="-966.830" y="1007.290" hdg="-1.504048" length="58.921">
+        <line/>
+      </geometry>
+      <geometry s="58.921" x="-962.900" y="948.500" hdg="0.008852" length="132.175">
+        <line/>
+      </geometry>
+    </planView>
+    <elevationProfile>
+      <elevation s="0.000" a="13.110" b="-0.001018" c="0.0" d="0.0"/>
+      <elevation s="58.921" a="13.050" b="0.000000" c="0.0" d="0.0"/>
+    </elevationProfile>
+    <lateralProfile/>
+    <lanes>
+      <laneSection s="0.000">
+        <left>
+        <lane id="1" type="driving" level="false">
+          <width sOffset="0.0" a="3.5" b="0.0" c="0.0" d="0.0"/>
+          <roadMark sOffset="0.0" type="broken" weight="standard" color="standard" width="0.15" laneChange="both"/>
+          <speed sOffset="0.0" max="13.89" unit="m/s"/>
+        </lane>
+        <lane id="2" type="driving" level="false">
+          <width sOffset="0.0" a="3.5" b="0.0" c="0.0" d="0.0"/>
+          <roadMark sOffset="0.0" type="broken" weight="standard" color="standard" width="0.15" laneChange="both"/>
+          <speed sOffset="0.0" max="13.89" unit="m/s"/>
+        </lane>
+        </left>
+        <center>
+          <lane id="0" type="none" level="false">
+            <roadMark sOffset="0.0" type="solid" weight="standard" color="standard" width="0.20" laneChange="none"/>
+          </lane>
+        </center>
+        <right>
+        <lane id="-1" type="driving" level="false">
+          <width sOffset="0.0" a="3.5" b="0.0" c="0.0" d="0.0"/>
+          <roadMark sOffset="0.0" type="broken" weight="standard" color="standard" width="0.15" laneChange="both"/>
+          <speed sOffset="0.0" max="13.89" unit="m/s"/>
+        </lane>
+        <lane id="-2" type="driving" level="false">
+          <width sOffset="0.0" a="3.5" b="0.0" c="0.0" d="0.0"/>
+          <roadMark sOffset="0.0" type="broken" weight="standard" color="standard" width="0.15" laneChange="both"/>
+          <speed sOffset="0.0" max="13.89" unit="m/s"/>
+        </lane>
+        </right>
+      </laneSection>
+    </lanes>
+  </road>
+</OpenDRIVE>
