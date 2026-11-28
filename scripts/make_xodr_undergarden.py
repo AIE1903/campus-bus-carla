@@ -94,11 +94,29 @@ def build_road(road_id: int, points: list[tuple[float, float, float]]) -> str:
 
 def main() -> int:
     data = json.loads(PATHS_JSON.read_text(encoding="utf-8"))
-    pts = [(p["start"][0], p["start"][1], p["z"]) for p in data]
+    pts = [(p["name"], p["start"][0], p["start"][1], p["z"]) for p in data]
     print(f"标记点: {len(pts)}")
 
-    main_pts = sorted([p for p in pts if p[1] > 1000], key=lambda p: p[0])
-    south_pts = sorted([p for p in pts if p[1] <= 1010], key=lambda p: p[0])
+    # 优先用「按标记点实测」的地面高度（marker_heights.json），
+    # 它比 path 标记点自带的 z 准得多——标记点的 z 不在地面上。
+    heights_path = Path(r"D:\carla\campus_src\marker_heights.json")
+    legacy_path = Path(r"D:\carla\campus_src\ground_heights.json")
+    if heights_path.is_file():
+        by_name = {h["name"]: h["ground_z"] for h in json.loads(heights_path.read_text(encoding="utf-8"))
+                   if h.get("ground_z") is not None}
+        fixed = []
+        for name, x, y, z0 in pts:
+            z = by_name.get(name, z0)
+            fixed.append((name, x, y, z))
+            print(f"  {name}: z {z0:.2f} -> {z:.2f}")
+        pts = fixed
+    else:
+        print("未找到 marker_heights.json，沿用标记点的 z（高度会偏）")
+
+    # build_road 吃的是 (x, y, z) 三元组，这里把 name 去掉
+    xy_z = [(x, y, z) for _name, x, y, z in pts]
+    main_pts = sorted([p for p in xy_z if p[1] > 1000], key=lambda p: p[0])
+    south_pts = sorted([p for p in xy_z if p[1] <= 1010], key=lambda p: p[0])
     print(f"主干道点: {len(main_pts)}   支路点: {len(south_pts)}")
 
     roads = build_road(1, main_pts)
