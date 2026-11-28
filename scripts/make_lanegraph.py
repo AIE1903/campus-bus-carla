@@ -121,50 +121,91 @@ def build_road(road_id: int, name: str, pts: list[tuple[float, float, float]]) -
     return xml, s
 
 
+def fill_missing_z(pts: list[tuple[float, float, float | None]],
+                   heights: dict[str, float],
+                   marker_xy: list[tuple[str, float, float]]) -> list[tuple[float, float, float]]:
+    """给没有 z 的点按「最近的几个实测锚点」做反距离加权插值。"""
+    known = [(x, y, heights[name]) for name, x, y in marker_xy if name in heights]
+    out = []
+    for x, y, z in pts:
+        if z is not None:
+            out.append((x, y, z))
+            continue
+        if not known:
+            out.append((x, y, 0.0))
+            continue
+        dists = sorted(((math.hypot(kx - x, ky - y), kz) for kx, ky, kz in known))[:3]
+        weights = [1.0 / max(d, 1.0) ** 2 for d, _ in dists]
+        total = sum(weights)
+        out.append((x, y, sum(w * zz for w, (_, zz) in zip(weights, dists)) / total))
+    return out
+
+
 def main() -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="生成下园车道图（xodr + 叠加图 + 表格）")
+    parser.add_argument("--anchors", type=Path, default=None,
+                        help="手工绘制的 JSON（Blender 导出）；不给就用 16 个 path 锚点自动生成")
+    parser.add_argument("--smooth", type=float, default=1.0,
+                        help="Catmull-Rom 平滑强度：1=平滑，0=保留原始折线")
+    args = parser.parse_args()
+
     markers = json.loads(PATHS_JSON.read_text(encoding="utf-8"))
     heights = {}
     if HEIGHTS_JSON.is_file():
         heights = {h["name"]: h["ground_z"] for h in json.loads(HEIGHTS_JSON.read_text(encoding="utf-8"))
                    if h.get("ground_z") is not None}
 
-    pts_all = []
-    for m in markers:
-        x, y = m["start"][0], m["start"][1]
-        z = heights.get(m["name"], m["z"])
-        pts_all.append((m["name"], x, y, z))
+    marker_xy = [(m["name"], m["start"][0], m["start"][1]) for m in markers]
 
-    main_pts = [(x, y, z) for _n, x, y, z in pts_all if y > 1000]
-    south_pts = [(x, y, z) for _n, x, y, z in pts_all if y <= 1010]
-    main_pts.sort(key=lambda p: p[0])
-    south_pts.sort(key=lambda p: p[0])
-    print(f"main anchors: {len(main_pts)}, south anchors: {len(south_pts)}")
+    if args.anchors is not None:
+        # 手工绘制的道路
+        manual = json.loads(Path(args.anchors).read_text(encoding="utf-8"))
+        road_defs = []
+        for r in manual["roads"]:
+            pts = [(float(p[0]), float(p[1]), float(p[2]) if len(p) > 2 else None)
+                   for p in r["points"]]
+            if len(pts) < 2:
+                print(f"跳过 {r.get('name')}：只有 {len(pts)} 个点")
+                continue
+            pts = fill_missing_z(pts, heights, marker_xy)
+            road_defs.append((r.get("name", "road"), pts))
+        print(f"手工道路: {len(road_defs)} 条")
+    else:
+        pts_all = []
+        for m in markers:
+            x, y = m["start"][0], m["start"][1]
+            z = heights.get(m["name"], m["z"])
+            pts_all.append((m["name"], x, y, z))
 
-    road_main = catmull_rom(main_pts)
-    print(f"main polyline points: {len(road_main)}")
+        main_pts = sorted([(x, y, z) for _n, x, y, z in pts_all if y > 1000], key=lambda p: p[0])
+        south_pts = sorted([(x, y, z) for _n, x, y, z in pts_all if y <= 1010], key=lambda p: p[0])
+        print(f"自动锚点: main {len(main_pts)}, south {len(south_pts)}")
+        road_defs = [("undergarden_main", main_pts)]
+        if len(south_pts) >= 2:
+            road_defs.append(("undergarden_south", south_pts))
+
+    # 平滑（1.0 时按 Catmull-Rom 插值；原始点直接保留会得到折线）
+    roads_out = []
+    for name, pts in road_defs:
+        poly = catmull_rom(pts) if args.smooth > 0 else pts
+        print(f"{name}: {len(pts)} 锚点 -> {len(poly)} 点")
+        roads_out.append((name, poly))
 
     roads_xml, table = [], []
-    xml1, len1 = build_road(1, "undergarden_main", road_main)
-    roads_xml.append(xml1)
-    table.append({
-        "id": 1, "name": "undergarden_main", "length_m": round(len1, 1),
-        "points": len(road_main),
-        "start": f"({road_main[0][0]:.0f}, {road_main[0][1]:.0f})",
-        "end": f"({road_main[-1][0]:.0f}, {road_main[-1][1]:.0f})",
-        "z_range": f"{min(p[2] for p in road_main):.1f} .. {max(p[2] for p in road_main):.1f}",
-    })
-
-    if len(south_pts) >= 2:
-        road_south = catmull_rom(south_pts)
-        xml2, len2 = build_road(2, "undergarden_south", road_south)
-        roads_xml.append(xml2)
+    for i, (name, poly) in enumerate(roads_out, start=1):
+        xml, length = build_road(i, name, poly)
+        roads_xml.append(xml)
         table.append({
-            "id": 2, "name": "undergarden_south", "length_m": round(len2, 1),
-            "points": len(road_south),
-            "start": f"({road_south[0][0]:.0f}, {road_south[0][1]:.0f})",
-            "end": f"({road_south[-1][0]:.0f}, {road_south[-1][1]:.0f})",
-            "z_range": f"{min(p[2] for p in road_south):.1f} .. {max(p[2] for p in road_south):.1f}",
+            "id": i, "name": name, "length_m": round(length, 1),
+            "points": len(poly),
+            "start": f"({poly[0][0]:.0f}, {poly[0][1]:.0f})",
+            "end": f"({poly[-1][0]:.0f}, {poly[-1][1]:.0f})",
+            "z_range": f"{min(p[2] for p in poly):.1f} .. {max(p[2] for p in poly):.1f}",
         })
+    road_main = roads_out[0][1] if roads_out else []
+    road_south = roads_out[1][1] if len(roads_out) > 1 else []
 
     xodr = (
         '<?xml version="1.0" encoding="UTF-8"?>\n<OpenDRIVE>\n'
@@ -202,19 +243,24 @@ def main() -> int:
         draw.text((3, py + 1), f"{gy}", fill=(255, 0, 0, 220))
         gy += 100
 
-    # 道路：先画宽半透明白底，再画细实线
-    for pts, color in ((road_main, (0, 200, 255)), (locals().get("road_south") or [], (255, 160, 0))):
+    # 道路：先画宽半透明白底，再画细实线（最多画前 6 条，颜色循环）
+    palette = [(0, 200, 255), (255, 160, 0), (124, 77, 255), (0, 200, 83),
+               (255, 82, 82), (255, 214, 0)]
+    for i, (name, pts) in enumerate(roads_out):
         if not pts:
             continue
+        color = palette[i % len(palette)]
         px = [w2p(p[0], p[1]) for p in pts]
         draw.line(px, fill=(255, 255, 255, 200), width=9, joint="curve")
         draw.line(px, fill=color + (255,), width=5, joint="curve")
 
-    # 锚点
-    for name, x, y, z in pts_all:
+    # 锚点（仅自动模式下有）
+    for _name, x, y in marker_xy:
+        z = heights.get(_name)
         cx, cy = w2p(x, y)
         draw.ellipse([cx - 5, cy - 5, cx + 5, cy + 5], fill=(255, 0, 255, 255))
-        draw.text((cx + 7, cy - 6), f"{z:.0f}m", fill=(120, 0, 120, 255))
+        if z is not None:
+            draw.text((cx + 7, cy - 6), f"{z:.0f}m", fill=(120, 0, 120, 255))
 
     out_png = OUT_DIR / "lanegraph_on_map.png"
     img.save(out_png)
