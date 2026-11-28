@@ -53,17 +53,29 @@ def sample_curve(obj) -> list[tuple[float, float, float]]:
 
 
 def snap_to_ground(points):
-    """向下打射线，把每个点贴到它下面第一个表面。"""
+    """向下打射线，把每个点贴到它下面第一个真实表面。
+
+    轻量场景（lanegraph_edit.blend）里只有一张贴图平面，射线会打在它上面——
+    那不是地形，所以跳过。打不到地面的点只保留 x/y，让 make_lanegraph.py
+    用附近实测锚点的高度插值。
+    """
     depsgraph = bpy.context.evaluated_depsgraph_get()
     scene = bpy.context.scene
+    road_coll = bpy.data.collections.get(COLLECTION_NAME)
+    road_names = {o.name for o in road_coll.objects} if road_coll else set()
     out, missed = [], 0
     for x, y, z in points:
         origin = (x, y, RAY_START_Z)
         hit, loc, _normal, _idx, hit_obj, _mat = scene.ray_cast(depsgraph, origin, RAY_DIR)
-        if hit:
+        # 排除"贴图平面"和"曲线自身"——它们不是地形
+        usable = (hit and hit_obj is not None
+                  and hit_obj.name != "TopViewRef"
+                  and hit_obj.name not in road_names
+                  and hit_obj.type == "MESH")
+        if usable:
             out.append((x, y, round(loc.z + GROUND_Z_OFFSET, 2)))
         else:
-            out.append((x, y, round(z, 2)))
+            out.append((x, y, None))
             missed += 1
     return out, missed
 
@@ -78,13 +90,15 @@ for obj in curves:
         print(f"[export] 跳过 {obj.name}（只有 {len(pts)} 个控制点）")
         continue
     snapped, missed = snap_to_ground(pts)
-    zs = [p[2] for p in snapped]
+    good_z = [p[2] for p in snapped if p[2] is not None]
     roads.append({
         "name": obj.name,
-        "points": [[round(p[0], 2), round(p[1], 2), p[2]] for p in snapped],
+        "points": [[round(p[0], 2), round(p[1], 2)] if p[2] is None
+                   else [round(p[0], 2), round(p[1], 2), p[2]] for p in snapped],
     })
-    print(f"[export] {obj.name}: {len(snapped)} 点, z {min(zs):.2f}..{max(zs):.2f}"
-          + (f", {missed} 点未命中地面（用了原 z）" if missed else ""))
+    zinfo = f"z {min(good_z):.2f}..{max(good_z):.2f}" if good_z else "无高程（交给插值）"
+    print(f"[export] {obj.name}: {len(snapped)} 点, {zinfo}"
+          + (f", {missed} 点未命中地形" if missed else ""))
 
 if not roads:
     print("[export] 没有可导出的曲线。先按 shift+A → Curve 画一条。")
