@@ -19,6 +19,20 @@
 
 ## 方案 A：Blender 里画（推荐）
 
+### 0. 不想从零画？先把现有线变成可编辑的
+
+打开校园模型 → Scripting 里依次运行：
+
+```
+scripts/blender_setup_lanegraph.py      建 RoadCurves 集合 + 切顶视图
+scripts/blender_import_anchors.py       把当前车道图导成可拖动曲线
+```
+
+第二条会把现有的两条路（78 + 12 个点）**简化成 7 + 3 个控制点**，
+你只要在顶视图里把这几个点拖到真实路面上就行，不用从头画。
+
+> 如果 `maps/review/manual_anchors.json` 存在，它会优先导入那个；否则导入当前的 `maps/undergarden.xodr`。
+
 ### 1. 打开校园模型
 
 ```
