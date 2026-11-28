@@ -1,0 +1,3 @@
+id,name,length_m,points,start,end,z_range
+1,undergarden_main,1801.7,79,"(-1790, 1067)","(-30, 1075)",-14.9 .. 15.7
+2,undergarden_south,196.3,13,"(-967, 1007)","(-831, 950)",13.1 .. 13.2
