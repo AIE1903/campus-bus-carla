@@ -51,8 +51,16 @@ class FixedRuleController:
         distance_m: Optional[float],
         speed_mps: float,
         steer: float = 0.0,
+        target_cap_mps: Optional[float] = None,
     ) -> Action:
-        """给定（可能是 None 的）障碍距离和当前车速，返回动作。"""
+        """给定（可能是 None 的）障碍距离和当前车速，返回动作。
+
+        ``target_cap_mps`` 只降不升：给「没有可用距离、但又不该按巡航行速开」
+        的场景用（例如近场丢失后的低速复查）。默认 None，基线行为不变。
+        """
+        if target_cap_mps is not None and target_cap_mps <= 0.0:
+            raise ValueError("目标速度上限必须为正数")
+
         # 1) 进入停车区 → 全力刹停
         if distance_m is not None and distance_m <= self.stop_distance_m:
             return Action(brake=1.0, steer=steer, intent="STOP")
@@ -70,6 +78,9 @@ class FixedRuleController:
             # 结果就是「速度 0.04 m/s、距离永远差 2 米」，渐近线收敛不了。
             # 给一个 1 m/s 的爬行速度，最后那段用 STOP 一击刹停。
             target = max(self.slow_speed_mps * ratio, self.min_creep_mps)
+
+        if target_cap_mps is not None:
+            target = min(target, float(target_cap_mps))
 
         # 3) 兜底：目标速度已经接近 0、车也确实停住了 → 保持刹停。
         #    默认 min_creep=1.0 > hold=0.3，所以正常情况下这条不会触发；

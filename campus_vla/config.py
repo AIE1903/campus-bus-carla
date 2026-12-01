@@ -102,6 +102,21 @@ OBSTACLE_HORIZON_M = 60.0
 #: 1.75 m ≈ 一条 3.5 m 宽车道的一半。
 CORRIDOR_HALF_WIDTH_M = 1.75
 
+#: 关联位移上限的基准速度（m/s）。前后两次观测相隔 Δt 时，同一目标最多
+#: 被认为移动了 ``max_gate_m + ASSOCIATION_SPEED_CAP_MPS * Δt``。
+#: 15 m/s ≈ 54 km/h，覆盖校园限速与常见的相对接近速度；它只是防止
+#: 「IoU 高就忽略位置」把十几米外的大框并进同一 Track，不是速度估计。
+ASSOCIATION_SPEED_CAP_MPS = 15.0
+
+#: 近场丢失保持多久后允许「低速复查」。目标贴到 2–3 m 时 YOLO 常态失效，
+#: 长时间满刹会僵死；超过此时长且车已停稳，则放开 1.2 m 钳制，
+#: 改由 ≤1 m/s 的低速巡行尝试重新观测。复观没有保证；若 Track 到期仍无
+#: 有效复观，TemporalRule 会锁存 STOP，不能因 Track 删除而恢复巡航。
+NEAR_LOSS_RECHECK_S = 4.0
+
+#: 低速复查阶段允许的目标速度（m/s）。
+NEAR_RECHECK_SPEED_MPS = 1.0
+
 # ---------- 记录 ----------
 IMAGE_EVERY_N = 5           # 每 N 帧存一张 JPEG（1 = 全存）
 IMAGE_QUALITY = 85
