@@ -1,0 +1,85 @@
+SchoolBus_AIE1903 — FBX re-import verification
+generated: 2026-12-02 (Asia/Hong_Kong)   blender: 4.0.2
+
+[PASS] binary FBX magic present (not ASCII)
+[PASS] FBX version 7400 (7.4, UE4.26 compatible)
+       file: /home/april/repo/wiki/tmp/aie1903-2026-12/bus/SchoolBus_AIE1903.fbx
+       size: 298572 bytes (291.6 KiB)
+
+[PASS] exactly one armature imported (1)
+[PASS] exactly one mesh imported (1)
+       mesh='SchoolBus_AIE1903'  armature='SchoolBus_AIE1903_Skeleton'
+
+bounding box (metres, after re-import)
+  min = (-6.0000, -1.2750, -0.0000)
+  max = (6.0000, 1.2750, 3.2000)
+  dims= (12.0000, 2.5500, 3.2000)   target 12.0 x 2.55 x 3.2
+[PASS] length  12.000 m (target 12.0)
+[PASS] width   2.550 m (target 2.55)
+[PASS] height  3.200 m (target 3.2)
+[PASS] wheels rest on z=0 ground plane (min z -0.0000)
+
+[PASS] bone count = 5 (5)
+[PASS] bone names exactly Vehicle_Base, Wheel_Front_Left, Wheel_Front_Right, Wheel_Rear_Left, Wheel_Rear_Right
+[PASS] Vehicle_Base is the skeleton root (no parent)
+
+bones (world-space head / tail):
+  Vehicle_Base       parent=-             head=(  0.000,  0.000,  0.000) tail=(  0.000,  3.221, -0.000)
+  Wheel_Front_Left   parent=Vehicle_Base  head=(  3.000,  1.050,  0.520) tail=(  3.000,  4.271,  0.520)
+[PASS] Wheel_Front_Left is a direct child of Vehicle_Base
+  Wheel_Front_Right  parent=Vehicle_Base  head=(  3.000, -1.050,  0.520) tail=(  3.000,  2.171,  0.520)
+[PASS] Wheel_Front_Right is a direct child of Vehicle_Base
+  Wheel_Rear_Left    parent=Vehicle_Base  head=( -3.000,  1.050,  0.520) tail=( -3.000,  4.271,  0.520)
+[PASS] Wheel_Rear_Left is a direct child of Vehicle_Base
+  Wheel_Rear_Right   parent=Vehicle_Base  head=( -3.000, -1.050,  0.520) tail=( -3.000,  2.171,  0.520)
+[PASS] Wheel_Rear_Right is a direct child of Vehicle_Base
+
+note: FBX stores bone heads + rotations, not bone tails. Blender rebuilds the
+      tail length on import for display only; what CARLA needs is the wheel bone
+      HEAD at the wheel centre, checked exactly below.
+
+wheel bone vs modelled wheel centre (blender frame: +X front, +Y left, +Z up):
+[PASS] Wheel_Front_Left head (3.000,1.050,0.520) == wheel centre, err=0.00000 m
+[PASS] Wheel_Front_Left bone axis is lateral (|dir.y|=1.0000) -> spins about the axle
+[PASS] Wheel_Front_Right head (3.000,-1.050,0.520) == wheel centre, err=0.00000 m
+[PASS] Wheel_Front_Right bone axis is lateral (|dir.y|=1.0000) -> spins about the axle
+[PASS] Wheel_Rear_Left head (-3.000,1.050,0.520) == wheel centre, err=0.00000 m
+[PASS] Wheel_Rear_Left bone axis is lateral (|dir.y|=1.0000) -> spins about the axle
+[PASS] Wheel_Rear_Right head (-3.000,-1.050,0.520) == wheel centre, err=0.00000 m
+[PASS] Wheel_Rear_Right bone axis is lateral (|dir.y|=1.0000) -> spins about the axle
+
+[PASS] vertex groups == 5 bone names: ['Vehicle_Base', 'Wheel_Front_Left', 'Wheel_Front_Right', 'Wheel_Rear_Left', 'Wheel_Rear_Right']
+[PASS] no unweighted vertices
+[PASS] each vertex has a single weight-1 bone (rigid skinned parts)
+  vertex counts per group: Vehicle_Base=7376, Wheel_Front_Left=336, Wheel_Front_Right=336, Wheel_Rear_Left=336, Wheel_Rear_Right=336
+[PASS] every bone owns geometry
+
+wheel geometry centre vs its bone (should coincide):
+[PASS] Wheel_Front_Left geometry centre == bone head (err=0.00000 m, wheel 1.040 x 0.310 x 1.040 m)
+[PASS] Wheel_Front_Right geometry centre == bone head (err=0.00000 m, wheel 1.040 x 0.310 x 1.040 m)
+[PASS] Wheel_Rear_Left geometry centre == bone head (err=0.00000 m, wheel 1.040 x 0.310 x 1.040 m)
+[PASS] Wheel_Rear_Right geometry centre == bone head (err=0.00000 m, wheel 1.040 x 0.310 x 1.040 m)
+
+[PASS] mesh has an Armature modifier bound to the skeleton
+[PASS] mesh is parented to the armature
+
+pose/skinning smoke test (rotate Wheel_Front_Left 30 deg about its own axis):
+[PASS] front-left wheel vertices move when the wheel bone rotates (max 0.269 m)
+[PASS] body vertices stay fixed when only the wheel bone rotates (max 0.000000 m)
+
+mesh stats
+  vertices: 8720   triangles: 11028
+  materials (11): M_Bodywork_SchoolBus, M_Trim_SchoolBus, M_Glass_Ext_SchoolBus, M_AmberLight_SchoolBus, M_Chrome_SchoolBus, M_LightGlass_Ext_SchoolBus, M_Stripe_Green_SchoolBus, M_Stripe_Blue_SchoolBus, M_TailLight_SchoolBus, M_Tire_SchoolBus, M_Rim_SchoolBus
+[PASS] material set covers body, stripes, glass, tyres, rims, lights
+
+reference skeleton (official CARLA General4WheeledVehicleSkeleton):
+  source : https://carla-assets.s3.us-east-005.backblazeb2.com/fbx/VehicleSkeleton.rar
+  file   : ref/VehicleSkeleton/VehicleSkeletonBinary.fbx (binary, FBX 7300, 19,648 B)
+  bones  : Vehicle_Base (root) + Wheel_Front_Left/Right, Wheel_Rear_Left/Right
+  axes   : all bones world-axis-aligned, bone +Y along the axle (verified on import)
+  note   : reference wheel centres are car-scale (wheelbase 2.886 m, r 0.325 m);
+           bone POSITIONS were moved to the bus wheel centres, which the CARLA
+           tutorial explicitly allows. Names, hierarchy, count and orientation are
+           identical to the reference (no bones added/renamed/reparented).
+
+RESULT: ALL CHECKS PASSED
