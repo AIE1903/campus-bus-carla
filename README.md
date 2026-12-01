@@ -166,16 +166,41 @@ python scripts/run_demo.py --scenario straight_static --adapter yolo_rule --dura
 
 `--town` 不传时用服务端当前已加载的地图（自定义地图必须这样）。
 
+需要离线决策重放时，采集阶段必须无损保存每次实际推理输入：
+
+```powershell
+python scripts/run_demo.py --scenario straight_static --adapter yolo_rule --duration 40 --record-inference-images
+```
+
+多帧 A 实验把适配器改为 `--adapter yolo_temporal_rule`；默认 `yolo_rule` 保留为单帧基线。
+当前时序分支只有纯 Python／结构化重放证据，真实 CARLA 对照留到统一联调窗口。
+
+推理超时和来源观测有效期分别由 `--max-inference-s`（默认 5 秒墙钟）与
+`--max-observation-age-s`（默认 1 秒仿真时间）控制。字段与审查边界见
+[`docs/decision-foundation.md`](docs/decision-foundation.md)。
+
 ### 4. 看结果
 
 ```powershell
 python scripts/run_eval.py runs/<run_id>          # 指标 + 场景期望校验
 python scripts/summarize_run.py runs/<run_id>     # 逐帧时间线
 python scripts/annotate_run.py runs/<run_id>      # 在录好的图上重画检测框
+python scripts/replay_decisions.py runs/<run_id>  # 原始输入决策重放，不重新模拟物理
+python scripts/replay_temporal.py runs/<run_id>   # 测量快照 → Track／规则，无需图片
 ```
 
-产物在 `runs/<run_id>/`：`frames.jsonl`（逐帧真值 + 感知 + 动作）、`images/`（JPEG）、
-`meta.json`、`summary.json`。
+产物在 `runs/<run_id>/`：`frames.jsonl`（逐帧真值＋实际动作＋来源推理＋Track 时间线）、
+`inferences.jsonl`（每次推理输入／原始输出／校验结果／是否采用）、`events.jsonl`
+（超时与丢弃事件）、`images/`（抽样 JPEG）、`inference_images/`（可选无损 PNG）、
+`meta.json` 和 `summary.json`。旧日志没有完整推理输入，不能直接做决策重放。原始输入重放的
+`summary.json.source_config_verified` 用 `true／false／null` 区分同配置、配置不一致和旧日志
+未记录配置；默认构造参数不会被静默当成“已验证同配置”。
+
+图像由**单写线程**落盘，不占控制循环：20 Hz 下同步写 PNG 会阻塞 tick、把
+`observation_age` 推高并自己触发 `stale_observation`。队列满时丢图并计数，
+`summary.json.image_writer` 与 `events.jsonl` 的 `image_writer_summary` 都会留下记录。
+默认 `run_id` 只到秒，目录已存在时自动改成 `<run_id>_2`，**不会**把两段日志写进同一个
+`frames.jsonl`。
 
 ---
 
@@ -190,35 +215,56 @@ scripts/run_demo.py              入口
   │     traffic.py    Traffic Manager 背景车流
   │
   ├── campus_vla/perception/     感知层（像素 → 米）
-  │     yolo.py       检测 → Detection
-  │     camera.py     单目地面假设测距
+  │     yolo.py         检测 → Detection
+  │     camera.py       单目地面假设测距
+  │     measurement.py  共享原始几何值／控制采用值
   │
   ├── campus_vla/vla/            决策层（观测 → 动作）
-  │     base.py       ★ 契约：Observation / Action / VLAAdapter
-  │     rule_yolo.py  ★ 现在在用的适配器
-  │     rules.py      纯规则控制器（不依赖感知）
-  │     mock.py       吃真值的冒烟适配器
-  │     registry.py   build("yolo_rule")
+  │     base.py          ★ 契约：Observation / Action / VLAAdapter
+  │     rule_yolo.py     ★ 默认单帧 YOLO＋规则基线
+  │     rule_temporal.py 独立多帧 YOLO＋Track＋规则实验
+  │     rules.py         纯规则控制器（不依赖感知）
+  │     mock.py          吃真值的冒烟适配器
+  │     registry.py      build("yolo_rule") / build("yolo_temporal_rule")
   │
-  ├── campus_vla/agent/loop.py   主循环：异步推理 + hold-last
+  ├── campus_vla/temporal/       无训练时序支持
+  │     tracking.py   类别＋IoU＋地面位置关联、短窗中位数、Track 快照
+  │     rule.py       检测测量后的独立时序规则
+  │     history.py    工作包 B 通用模型观测历史（尚未接具体模型）
+  │
+  ├── campus_vla/bev/            六路目标级几何 BEV（Draft）
+  │     contracts.py  相机／帧／自车位姿契约
+  │     sync.py       精确同帧选择与 incomplete 降级
+  │     geometry.py   roll=0 的共享测量坐标变换
+  │     fusion.py     同帧跨相机目标级融合与来源追溯
+  │     rig.py        六路挂载骨架、朝向校验与帧组组装
+  │     render.py     JSON 对应的 SVG 展示
+  │
+  ├── campus_vla/agent/          异步运行与失效保护
+  │     loop.py       主循环：hold-last + watchdog
+  │     inference.py  适配器异常／非法动作校验
   │
   └── campus_vla/                记录与评估
-        recorder.py   逐帧落盘
+        recorder.py   逐帧＋推理生命周期＋事件落盘
+        run_info.py   代码 commit／dirty 运行清单
         metrics.py    五类指标（纯函数，可脱机重算）
-        config.py     所有可调参数集中于此
+        config.py     相机／速度／记录默认值
 ```
 
 ### 一次 tick 的顺序
 
 ```
+若上一推理已超墙钟时限，或当前沿用动作的来源观测已过期 → 下一动作安全制动
 env.tick(action)
   → 应用控制、world.tick()、取相机图、算真值（保险杠→目标表面）
 runtime.update(now)
   → 行人走动、触发判定、完成判定
-recorder.write(result, action)
-  → frames.jsonl + 每 5 帧存一张图
-若上一帧的推理回来了 → 换动作；没回来 → 沿用（hold-last）
-空闲 → 把 Observation 丢给线程池跑 adapter.act()
+recorder.write(result, action, decision)
+  → frames.jsonl：实际动作关联 inference_id／来源观测
+若上一帧的推理回来了
+  → 新鲜且合法：换动作；异常／过期／已超时：安全处理或丢弃
+没回来 → 来源观测仍新鲜时沿用（hold-last）；已超时／过期保持安全制动
+空闲 → 记录 Observation，丢给线程池跑 adapter.act()
 ```
 
 ---
@@ -233,9 +279,57 @@ recorder.write(result, action)
 ——它是验证管线通不通的冒烟工具。`rule_yolo` 只看像素。记录里
 `perception_distance_m` 和 `truth_distance_m` 是两个字段，`data_src` 标明这组数是不是真值算的。
 
-**③ 异步推理 + hold-last。** 控制跑 20 Hz，但 YOLO 一次 19–142 ms。推理不阻塞循环，
-同一时刻最多一个在飞，没回来就沿用上一次的动作。代价是**有效控制频率约 5–7 Hz**，
-这个数字写在指标里（`held_frames`），不假装是 20 Hz。
+**③ 异步推理 + hold-last + watchdog。** 控制跑 20 Hz，但 YOLO 一次 19–142 ms。
+推理不阻塞循环，同一时刻最多一个在飞；正常等待且来源观测仍新鲜时沿用上一次动作，`held_frames`
+不冒充 20 Hz 有效决策。每个控制帧都会重新检查沿用动作的来源年龄，过期后不等待下一次
+推理返回就安全制动并记录 `stale_action_expired`。超过 `--max-inference-s` 后安全制动，
+迟到结果只记录不执行；适配器异常或动作含 NaN／无穷也不能直接控制。
+完整语义见 [`docs/decision-foundation.md`](docs/decision-foundation.md)。
+
+---
+
+## 多帧时序（本地 Draft）
+
+### 工作包 A：无训练多目标 Track＋规则
+
+`yolo_temporal_rule` 与默认 `yolo_rule` 并列。关联使用类别、检测框 IoU 和地面位置门控，
+并且位置差有**硬上限** `max_gate_m + association_speed_cap_mps × Δt`：IoU 高也不能把
+十几米外的框并进同一 Track（否则短窗中位数会被两个目标污染）。原始距离／横向位置用最近
+3 次命中的中位数滤波，所有丢失与过期判断使用观测仿真时间。
+
+单帧闪现默认**不能授权满刹**：`min_consecutive_hits=2` 区分 `confirmed`（当前连续命中）
+与 `established`（累计命中达标过），未建立确认的目标只允许 `max_brake` 重刹，下一帧仍被
+检出才确认并正常 STOP；从未确认过的 Track 丢失后也不进入近场保持。近场丢失保守保持，
+停稳并持续 4 秒后可转入 ≤1 m/s 的**低速复查**；若 Track 到期仍无有效复观，则锁存 STOP，
+不能把 Track 删除当作目标已经离开，也不能因无关新目标出现就恢复巡航。只有原 Track 复观
+确认已离廊或离开近场，或显式 reset，才解除该保护。因此它仍可能保守停住并导致场景超时，
+不是已验证的盲区解决方案。远场丢失最多 0.75 秒参与控制；以上阈值是待联调工程默认值，
+不是已验证最优参数；参数与完整语义见 [`docs/decision-foundation.md`](docs/decision-foundation.md) §6。
+
+每次 `Action.meta` 保存完整测量、Track ID、命中／丢失、原始历史、滤波值、选中 Track
+和恢复来源。对含 `measurements` 的历史推理，可直接做纯 CPU 结构化重放：
+
+```powershell
+python scripts/replay_temporal.py runs/<run_id>
+```
+
+它不需要图片、YOLO 权重或 CARLA，但不重新检测图像，也不产生新动作的物理后果。
+双目标身份、漏检重关联、位置硬上限、时间过期、离廊恢复、确认门控、低速复查和同版本
+CLI 确定性已有离线测试；单帧／时序真实场景对照仍未运行。
+
+**对照注意**：三档控制器在刹车区内很快饱和（4 m/s 时 5 m 与 12 m 的输出完全一样），
+所以「滤波收益」只在跨越 2.5 m / 15 m 阈值时才体现在闭环指标上。不专门构造这类场景，
+很可能得出「两者无显著差异」——那反映的是控制器分辨力，不是多帧方法本身。
+
+### 工作包 B：模型历史输入
+
+`temporal/history.py` 提供有界 `ObservationHistory`，按 oldest→newest 输出最近若干次
+有效推理观测，并记录实际 ID、时刻、相对时间和长度；重复／乱序时间被拒绝，`reset()`
+清除图片、时间和 ID 序列。`yolo_temporal_rule` 已实际消费它（维护历史并把
+`history_length`／ID／相对时间写进 `Action.meta`，观测 ID 与 `frames.jsonl` 对齐），
+但**决策仍是单帧的**：多图推理要由具体模型适配器显式读取 `last_batch`。
+具体 VLM／VLA 尚未选定和接入，因此当前**没有**同模型单图／多图收益、显存／延迟或
+在线多图闭环结论，不能把通用缓存写成模型多帧已完成。
 
 ---
 
@@ -268,6 +362,16 @@ recorder.write(result, action)
 | `first_detection_distance_m` | 感知第一次报出目标时真值有多远 |
 | `perception_error_m_*` | 测距偏差（感知 − 真值） |
 | `missed_hazard_frames` | 真值已经很近、感知却没报的帧数 |
+| `protection_*` | 保护层（watchdog／观测过期／适配器异常）介入的帧数、停车次数与时长的**单列**统计 |
+
+**保护介入口径**：保护层的 `brake=1.0` 不是感知对危险的响应。默认
+（`--protection-policy exclude`）把它们从停车间隔、误停和制动响应里剔除再单列，
+避免模型延迟上升后 `stopping_clearance_m`、`false_stop_count` 被保护介入带偏；
+`--protection-policy count` 保留旧口径用于对照。这是工程默认值，最终口径需 D 确认。
+
+```powershell
+python scripts/run_eval.py runs/<run_id> --protection-policy exclude
+```
 
 ---
 
@@ -276,6 +380,8 @@ recorder.write(result, action)
 > 数据来自**源码版构建**（`UE4Editor -game -carla-server` + 本仓库的 conda 环境）。
 > 官方打包版上跑闭环需要额外装 torch/ultralytics，这一步还没验证
 > （见 [`docs/DEPLOY.md`](docs/DEPLOY.md) 第 8 步）。数值随运行有小幅波动，属正常。
+> 这些是决策公共底座分支之前的历史基线；本分支只完成纯 Python 与离线重放验证，
+> 尚未重新运行 CARLA，不能把这些数值当成本分支的闭环复现结果。
 
 ```
 停车间隔   2.20 m        首次检测  32.95 m
@@ -346,15 +452,18 @@ Set-Content x.md -Value $t -Encoding UTF8
 campus_vla/          代码（见上面「结构」）
 scenarios/           场景即考卷
 scripts/             run_demo / run_eval / summarize_run / annotate_run /
-                     calibrate_camera / camera_geometry / check_encoding / check_links /
-                     地图导入工具
+scripts/             run_demo / run_eval / summarize_run / annotate_run /
+                     replay_decisions / replay_temporal / calibrate_camera /
+                     camera_geometry / check_encoding / check_links / 地图导入工具
 docs/                DEPLOY.md（部署指南）
                      campus-import-report.md（地图导入全流程）
                      vla-contract.md（为什么要这层契约）
                      roadmap.md（提案 vs 现状、gap、各方向的成本与风险）
                      meeting-onepager.md（组会一页纸）
                      meeting-2026-11-27.md（11.27 组会纪要，任务与负责人）
-tests/               纯 Python 单测，不需要 CARLA（47 个）
+                     decision-foundation.md（记录／watchdog／重放 Draft）
+                     bev-contract.md（六路 BEV 契约与采集接线 Draft）
+tests/               纯 Python 单测，不需要 CARLA（126 个）
 maps/                LG600.xodr（路网）+ LG600_environment.fbx（几何源文件）
 ```
 
@@ -372,8 +481,10 @@ README 被编码工具弄坏，且场景结果一度和实际不符）。
 | `campus_vla/sim/world.py`（地图路径、真值口径、相机安装） | 本 README「结构」+ `docs/campus-import-report.md` |
 | `scenarios/*.yaml`（新增/修改场景） | 本 README「场景」表 + 团队仓库 `scenarios/README.md` |
 | `scripts/install_campus_map.py`、地图产物 | `docs/DEPLOY.md` 第 3–4 步 + GitHub Release 说明 |
-| 新增/删除任何文档 | 本 README 的「目录」章节 |
-| 任何改动 | 提交前跑 `python scripts/check_encoding.py`、`python scripts/check_links.py` 和 `pytest`（47 条） |
+| `agent/loop.py`、`recorder.py`、`perception/measurement.py`、决策重放 | 本 README「结构／一次 tick／关键设计」+ `docs/decision-foundation.md` + `docs/vla-contract.md` |
+| `campus_vla/temporal/`、`rule_temporal.py`、`replay_temporal.py` | 本 README「多帧时序／结构／目录」+ 根目录多帧实施方案的状态边界 |
+| 新增/删除任何文档 | 本 README 的「目录」章节 + `scripts/check_encoding.py` + `tests/test_docs_encoding.py` |
+| 任何改动 | 提交前跑 `python scripts/check_encoding.py`、`python scripts/check_links.py` 和 `pytest`（126 条） |
 
 两条硬规矩：
 
