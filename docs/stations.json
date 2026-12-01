@@ -1,0 +1,254 @@
+{
+ "schema_version": "1.0",
+ "generated": "2026-12-02",
+ "coordinate_system": "Unity left-handed, Y-up, metres; per-garden scene-local (do not mix gardens)",
+ "route_stop_schema": {
+  "station_id": "string, unique within a scene",
+  "name": "string|null",
+  "scene": "upper|middle|lower",
+  "position_m": {
+   "x": "number",
+   "y": "number",
+   "z": "number"
+  },
+  "rotation_quat": {
+   "x": "number",
+   "y": "number",
+   "z": "number",
+   "w": "number"
+  },
+  "stop_radius_m": "number, default 5.0",
+  "dwell_s": "number, default 10.0",
+  "verified": "boolean"
+ },
+ "stops": [
+  {
+   "station_id": "BU-L01",
+   "name": null,
+   "scene": "lower",
+   "position_m": {
+    "x": -1136.2,
+    "y": 17.62,
+    "z": 831.57
+   },
+   "rotation_quat": {
+    "x": 0.0,
+    "y": 0.9537,
+    "z": 0.0,
+    "w": 0.3007
+   },
+   "source": "cuhk-sz-campus-3d-models/stations/bus_stops.csv (v1.1)",
+   "verified": false,
+   "notes": "in-game bus-stop prefab placement; Unity scene-local coordinates; not a verified shuttle route"
+  },
+  {
+   "station_id": "BU-L02",
+   "name": null,
+   "scene": "lower",
+   "position_m": {
+    "x": -1649.25,
+    "y": 5.04,
+    "z": 866.31
+   },
+   "rotation_quat": {
+    "x": 0.0,
+    "y": 1.0,
+    "z": 0.0,
+    "w": 0.0
+   },
+   "source": "cuhk-sz-campus-3d-models/stations/bus_stops.csv (v1.1)",
+   "verified": false,
+   "notes": "in-game bus-stop prefab placement; Unity scene-local coordinates; not a verified shuttle route"
+  },
+  {
+   "station_id": "BU-L03",
+   "name": null,
+   "scene": "lower",
+   "position_m": {
+    "x": -1805.7,
+    "y": 3.79,
+    "z": 1214.37
+   },
+   "rotation_quat": {
+    "x": 0.0,
+    "y": 0.0,
+    "z": 0.0,
+    "w": 1.0
+   },
+   "source": "cuhk-sz-campus-3d-models/stations/bus_stops.csv (v1.1)",
+   "verified": false,
+   "notes": "in-game bus-stop prefab placement; Unity scene-local coordinates; not a verified shuttle route"
+  },
+  {
+   "station_id": "BU-L04",
+   "name": null,
+   "scene": "lower",
+   "position_m": {
+    "x": -542.75,
+    "y": 3.08,
+    "z": 1210.71
+   },
+   "rotation_quat": {
+    "x": 0.0,
+    "y": -0.6691,
+    "z": 0.0,
+    "w": 0.7431
+   },
+   "source": "cuhk-sz-campus-3d-models/stations/bus_stops.csv (v1.1)",
+   "verified": false,
+   "notes": "in-game bus-stop prefab placement; Unity scene-local coordinates; not a verified shuttle route"
+  },
+  {
+   "station_id": "BU-L05",
+   "name": null,
+   "scene": "lower",
+   "position_m": {
+    "x": -553.32,
+    "y": 15.12,
+    "z": 831.21
+   },
+   "rotation_quat": {
+    "x": 0.0,
+    "y": -0.7071,
+    "z": 0.0,
+    "w": 0.7071
+   },
+   "source": "cuhk-sz-campus-3d-models/stations/bus_stops.csv (v1.1)",
+   "verified": false,
+   "notes": "in-game bus-stop prefab placement; Unity scene-local coordinates; not a verified shuttle route"
+  },
+  {
+   "station_id": "BU-L06",
+   "name": null,
+   "scene": "lower",
+   "position_m": {
+    "x": -830.9,
+    "y": 13.0,
+    "z": 818.8
+   },
+   "rotation_quat": {
+    "x": 0.0,
+    "y": -0.7071,
+    "z": 0.0,
+    "w": 0.7071
+   },
+   "source": "cuhk-sz-campus-3d-models/stations/bus_stops.csv (v1.1)",
+   "verified": false,
+   "notes": "in-game bus-stop prefab placement; Unity scene-local coordinates; not a verified shuttle route"
+  },
+  {
+   "station_id": "BU-L07",
+   "name": null,
+   "scene": "lower",
+   "position_m": {
+    "x": -999.1,
+    "y": 3.6,
+    "z": 1285.1
+   },
+   "rotation_quat": {
+    "x": 0.0,
+    "y": 0.7071,
+    "z": 0.0,
+    "w": 0.7071
+   },
+   "source": "cuhk-sz-campus-3d-models/stations/bus_stops.csv (v1.1)",
+   "verified": false,
+   "notes": "in-game bus-stop prefab placement; Unity scene-local coordinates; not a verified shuttle route"
+  },
+  {
+   "station_id": "BU-L08",
+   "name": null,
+   "scene": "lower",
+   "position_m": {
+    "x": 118.71,
+    "y": 0.91,
+    "z": 972.23
+   },
+   "rotation_quat": {
+    "x": 0.0,
+    "y": -0.4848,
+    "z": 0.0,
+    "w": 0.8746
+   },
+   "source": "cuhk-sz-campus-3d-models/stations/bus_stops.csv (v1.1)",
+   "verified": false,
+   "notes": "in-game bus-stop prefab placement; Unity scene-local coordinates; not a verified shuttle route"
+  },
+  {
+   "station_id": "BU-M01",
+   "name": null,
+   "scene": "middle",
+   "position_m": {
+    "x": 1068.3,
+    "y": -7.62,
+    "z": -27.5
+   },
+   "rotation_quat": {
+    "x": 0.0,
+    "y": 0.9063,
+    "z": 0.0,
+    "w": -0.4226
+   },
+   "source": "cuhk-sz-campus-3d-models/stations/bus_stops.csv (v1.1)",
+   "verified": false,
+   "notes": "in-game bus-stop prefab placement; Unity scene-local coordinates; not a verified shuttle route"
+  },
+  {
+   "station_id": "BU-U01",
+   "name": null,
+   "scene": "upper",
+   "position_m": {
+    "x": 186.45,
+    "y": 42.43,
+    "z": -744.38
+   },
+   "rotation_quat": {
+    "x": 0.0,
+    "y": 0.2588,
+    "z": 0.0,
+    "w": 0.9659
+   },
+   "source": "cuhk-sz-campus-3d-models/stations/bus_stops.csv (v1.1)",
+   "verified": false,
+   "notes": "in-game bus-stop prefab placement; Unity scene-local coordinates; not a verified shuttle route"
+  },
+  {
+   "station_id": "BU-U02",
+   "name": null,
+   "scene": "upper",
+   "position_m": {
+    "x": 213.0,
+    "y": 41.81,
+    "z": -755.6
+   },
+   "rotation_quat": {
+    "x": 0.0,
+    "y": 0.9763,
+    "z": 0.0,
+    "w": -0.2164
+   },
+   "source": "cuhk-sz-campus-3d-models/stations/bus_stops.csv (v1.1)",
+   "verified": false,
+   "notes": "in-game bus-stop prefab placement; Unity scene-local coordinates; not a verified shuttle route"
+  },
+  {
+   "station_id": "BU-U03",
+   "name": null,
+   "scene": "upper",
+   "position_m": {
+    "x": 264.39,
+    "y": 78.35,
+    "z": -1266.29
+   },
+   "rotation_quat": {
+    "x": 0.0,
+    "y": 0.5878,
+    "z": 0.0,
+    "w": 0.809
+   },
+   "source": "cuhk-sz-campus-3d-models/stations/bus_stops.csv (v1.1)",
+   "verified": false,
+   "notes": "in-game bus-stop prefab placement; Unity scene-local coordinates; not a verified shuttle route"
+  }
+ ]
+}
