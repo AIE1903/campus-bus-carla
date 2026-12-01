@@ -44,6 +44,15 @@ class MockVLA:
         )
         self._instruction = ""
 
+    def describe(self) -> dict:
+        return {
+            "brake_distance_m": self.controller.brake_distance_m,
+            "stop_distance_m": self.controller.stop_distance_m,
+            "cruise_speed_mps": self.controller.cruise_speed_mps,
+            "slow_speed_mps": self.controller.slow_speed_mps,
+            "hold_speed_mps": self.controller.hold_speed_mps,
+        }
+
     @property
     def latency_hint_s(self) -> float:
         return 0.0

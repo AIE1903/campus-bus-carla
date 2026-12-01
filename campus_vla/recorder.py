@@ -1,26 +1,77 @@
-"""逐帧落盘：真值 + 动作 + 图像。
+"""运行落盘：逐帧真值／实际动作、推理生命周期、事件与必要图像。
 
-★ 一条来自上一个项目（aie1903-campus-bus）的教训：
-  评估要用的真值字段**必须在写入时就有**。当时的 recorder 只收
-  (帧, 感知结果, 指令) 三元组，真值（真实距离、碰撞事件、真实车速）
-  根本没有入口，导致所有指标只能退化成「感知估计值」，事后补不了。
-
-  所以这里的 write() 直接把 TickResult 里的真值一起落盘——
-  `nearest_distance_m` / `speed_mps` / `collision` 都是 CARLA 真值。
+图像写入走独立线程：20 Hz 控制循环里同步写 PNG／JPEG 会阻塞 tick，进而把
+``observation_age`` 推高、自己触发 ``stale_observation``。磁盘跟不上时按队列
+上限丢图并计数，不能把控制频率交给磁盘。
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
+import math
+import queue
+import threading
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, List, Optional
+
+import numpy as np
 
 from .config import IMAGE_EVERY_N, IMAGE_QUALITY, RUNS_DIR, TRUTH_MAX_AGE_MS
 
+#: 待写图像队列上限（帧）。满了就丢并计入 ``dropped``，不阻塞控制。
+MAX_PENDING_IMAGES = 8
 
-def _imwrite_unicode(path: Path, image: Any, params: list[int]) -> None:
-    """JPEG 编码后写字节，绕开 cv2.imwrite 对中文路径的支持问题。"""
+#: JSONL 定期 flush 的墙钟间隔（秒）。异常退出时最多丢这么多日志。
+FLUSH_INTERVAL_S = 1.0
+
+#: 每帧从 ``Action.meta`` 抄进 ``frames.jsonl`` 的字段。
+_FRAME_META_KEYS = (
+    "inference_ms",
+    "selected_track_id",
+    "selected_track_observed",
+    "selected_track_confirmed",
+    "selected_track_established",
+    "selected_track_age_s",
+    "selected_track_time_since_seen_s",
+    "selected_track_lifetime_s",
+    "selected_raw_distance_m",
+    "selected_filtered_distance_m",
+    "selection_source",
+    "near_jump_rejected",
+    "near_recheck",
+    "near_recheck_track_id",
+    "near_loss_guard",
+    "near_loss_guard_track_ids",
+    "stop_suppressed_unconfirmed",
+    "time_rewound",
+    "history_length",
+)
+
+
+def json_safe(value: Any) -> Any:
+    if value is None or isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else repr(value)
+    if isinstance(value, Path):
+        return str(value)
+    if dataclasses.is_dataclass(value):
+        return json_safe(dataclasses.asdict(value))
+    if isinstance(value, dict):
+        return {str(key): json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [json_safe(item) for item in value]
+    if hasattr(value, "tolist"):
+        return json_safe(value.tolist())
+    if hasattr(value, "item"):
+        return json_safe(value.item())
+    return repr(value)
+
+
+def _imwrite_unicode(path: Path, image: Any, params: List[int]) -> None:
+    """图像编码后写字节，绕开 cv2.imwrite 对中文路径的支持问题。"""
     import cv2
 
     ok, buf = cv2.imencode(path.suffix, image, params)
@@ -29,7 +80,7 @@ def _imwrite_unicode(path: Path, image: Any, params: list[int]) -> None:
     buf.tofile(str(path))
 
 
-def _imread_unicode(path: Path) -> Optional[Any]:
+def imread_unicode(path: Path) -> Optional[Any]:
     """从文件解码图像，同样为中文路径兜底。"""
     import cv2
     import numpy as np
@@ -40,8 +91,95 @@ def _imread_unicode(path: Path) -> Optional[Any]:
     return cv2.imdecode(data, cv2.IMREAD_COLOR)
 
 
+def unique_run_dir(out_root: Path, run_id: str) -> Path:
+    """给 run_id 分配一个没被占用的目录，绝不 append 进旧 run。
+
+    默认 run_id 只精确到秒，两次启动撞在同一秒里会把两段日志写进同一个
+    ``frames.jsonl``，重放和评估都无从分辨。冲突时改用 ``<run_id>_2``，
+    并把目录名当作实际 run_id 落进 meta。
+    """
+    root = Path(out_root)
+    base = root / run_id
+    if not base.exists():
+        return base
+    suffix = 2
+    while True:
+        candidate = root / f"{run_id}_{suffix}"
+        if not candidate.exists():
+            return candidate
+        suffix += 1
+
+
+class _AsyncImageWriter:
+    """有界队列＋单写线程；队列满时丢图并计数，永不阻塞调用方。"""
+
+    def __init__(self, max_pending: int = MAX_PENDING_IMAGES) -> None:
+        self.max_pending = max(1, int(max_pending))
+        self._queue: "queue.Queue[Any]" = queue.Queue(maxsize=self.max_pending)
+        self._lock = threading.Lock()
+        self._stop = object()
+        self.submitted = 0
+        self.written = 0
+        self.dropped = 0
+        self.errors: List[str] = []
+        self._thread = threading.Thread(
+            target=self._run, name="recorder-image-writer", daemon=True
+        )
+        self._thread.start()
+
+    def submit(self, path: Path, image: Any, params: List[int]) -> bool:
+        """入队；队列满返回 False（调用方只记录，不重试、不阻塞）。"""
+        with self._lock:
+            self.submitted += 1
+        try:
+            self._queue.put_nowait((path, image, params))
+            return True
+        except queue.Full:
+            with self._lock:
+                self.dropped += 1
+            return False
+
+    def _run(self) -> None:
+        while True:
+            item = self._queue.get()
+            try:
+                if item is self._stop:
+                    return
+                path, image, params = item
+                try:
+                    _imwrite_unicode(path, image, params)
+                    with self._lock:
+                        self.written += 1
+                except Exception as exc:  # noqa: BLE001 - 单张图失败不能打死写线程
+                    with self._lock:
+                        self.errors.append(f"{path.name}: {type(exc).__name__}: {exc}")
+            finally:
+                self._queue.task_done()
+
+    def stats(self) -> dict:
+        with self._lock:
+            return {
+                "submitted": self.submitted,
+                "written": self.written,
+                "dropped": self.dropped,
+                "errors": list(self.errors),
+            }
+
+    def close(self, timeout_s: float = 30.0) -> dict:
+        """等队列写完再停线程；超时仍返回统计，不让收尾无限期挂住。"""
+        deadline = time.monotonic() + timeout_s
+        while self._queue.unfinished_tasks and time.monotonic() < deadline:
+            time.sleep(0.01)
+        try:
+            self._queue.put_nowait(self._stop)
+        except queue.Full:
+            pass
+        self._thread.join(timeout=max(0.1, deadline - time.monotonic()))
+        return self.stats()
+
+
 class Recorder:
-    """一次运行的产物：meta.json + frames.jsonl + images/。"""
+    """一次运行的产物：meta、frames、inferences、events 与图像。"""
 
     def __init__(
         self,
@@ -51,50 +189,91 @@ class Recorder:
         image_every_n: int = IMAGE_EVERY_N,
         image_quality: int = IMAGE_QUALITY,
         meta: Optional[dict] = None,
+        record_inference_images: bool = False,
+        max_pending_images: int = MAX_PENDING_IMAGES,
     ) -> None:
-        self.run_id = run_id or time.strftime("%Y%m%d_%H%M%S")
-        self.dir = Path(out_root) / self.run_id
+        requested_id = run_id or time.strftime("%Y%m%d_%H%M%S")
+        self.dir = unique_run_dir(Path(out_root), requested_id)
+        #: 实际 run_id 就是目录名；与请求不同时说明发生了重名改名。
+        self.run_id = self.dir.name
         self.images_dir = self.dir / "images"
         self.images_dir.mkdir(parents=True, exist_ok=True)
+        self.inference_images_dir = self.dir / "inference_images"
+        self.record_inference_images = bool(record_inference_images)
+        if self.record_inference_images:
+            self.inference_images_dir.mkdir(parents=True, exist_ok=True)
 
         import cv2
 
         self.image_every_n = max(1, int(image_every_n))
         self._jpeg_params = [int(cv2.IMWRITE_JPEG_QUALITY), int(image_quality)]
-
+        self._inference_params = [int(cv2.IMWRITE_PNG_COMPRESSION), 3]
+        self._image_writer = _AsyncImageWriter(max_pending=max_pending_images)
         payload = {
             "run_id": self.run_id,
+            "requested_run_id": requested_id,
+            "run_id_renamed": self.run_id != requested_id,
             "scenario": scenario,
             "started_at": time.time(),
             "image_every_n": self.image_every_n,
             "image_quality": image_quality,
+            "decision_schema_version": 1,
+            "record_inference_images": self.record_inference_images,
+            "image_writer": {
+                "mode": "async_thread",
+                "max_pending_images": self._image_writer.max_pending,
+            },
         }
         payload.update(meta or {})
         (self.dir / "meta.json").write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+            json.dumps(json_safe(payload), ensure_ascii=False, indent=2), encoding="utf-8"
         )
-
-        self._fp = open(self.dir / "frames.jsonl", "a", encoding="utf-8")
+        self._fp = open(self.dir / "frames.jsonl", "w", encoding="utf-8")
+        self._inference_fp = open(self.dir / "inferences.jsonl", "w", encoding="utf-8")
+        self._event_fp = open(self.dir / "events.jsonl", "w", encoding="utf-8")
         self._count = 0
+        self._last_flush = time.monotonic()
+        self._closed = False
 
-    def write(self, result: Any, action: Any) -> None:
-        """记录一帧：真值 + 执行的动作（+ 抽样图像）。"""
+    def _frame_tracks(self, perceived: dict) -> Optional[List[dict]]:
+        """把完整 Track 快照压成逐帧时间线；完整测量仍只在 inferences.jsonl。"""
+        tracks = perceived.get("tracks")
+        if not isinstance(tracks, (list, tuple)):
+            return None
+        return [
+            {
+                "track_id": track.get("track_id"),
+                "class_name": track.get("class_name"),
+                "observed_now": track.get("observed_now"),
+                "confirmed": track.get("confirmed"),
+                "established": track.get("established"),
+                "filtered_distance_m": track.get("filtered_distance_m"),
+                "filtered_lateral_m": track.get("filtered_lateral_m"),
+                "time_since_last_seen_s": track.get("time_since_last_seen_s"),
+                "hits": track.get("hits"),
+                "misses": track.get("misses"),
+            }
+            for track in tracks
+            if isinstance(track, dict)
+        ]
+
+    def write(self, result: Any, action: Any, decision: Optional[dict] = None) -> None:
+        """记录一帧真值与实际执行动作，并关联其来源推理。"""
         image_file: Optional[str] = None
         if self._count % self.image_every_n == 0:
             name = f"{self._count:06d}.jpg"
-            # 模型和 recorder 之间统一用 RGB，cv2 要 BGR
-            _imwrite_unicode(self.images_dir / name, result.frame[:, :, ::-1], self._jpeg_params)
-            image_file = f"images/{name}"
+            # ascontiguousarray：写线程拿到的是副本，不能是随帧失效的视图。
+            image = np.ascontiguousarray(result.frame[:, :, ::-1])
+            if self._image_writer.submit(self.images_dir / name, image, self._jpeg_params):
+                image_file = f"images/{name}"
 
-        # 适配器看到的（图像 → 距离），和真值分开存，才能算感知误差
         perceived = getattr(action, "meta", None) or {}
-
+        decision = decision or {}
+        observation_age_s = decision.get("observation_age_s")
         record = {
             "frame_id": self._count,
             "frame_timestamp": result.timestamp,
             "image_file": image_file,
-            # ---- 真值（proposal §4.2：truth_ 前缀 + 采集时刻 + 有效期）----
-            # 距离 = 前保险杠中点 → 最近目标表面
             "truth_distance_m": result.truth_distance_m,
             "truth_target": result.truth_target,
             "truth_in_corridor": result.truth_in_corridor,
@@ -103,7 +282,6 @@ class Recorder:
             "truth_collision": bool(result.collision),
             "truth_capture_time": result.timestamp,
             "truth_max_age_ms": TRUTH_MAX_AGE_MS,
-            # ---- 感知输出（适配器自己报的）----
             "perception_distance_m": perceived.get("perception_distance_m"),
             "perception_lateral_m": perceived.get("perception_lateral_m"),
             "perception_class": perceived.get("class_name"),
@@ -111,23 +289,121 @@ class Recorder:
             "perception_detections": perceived.get("detections"),
             "inference_ms": perceived.get("inference_ms"),
             "off_lane_distance_m": perceived.get("off_lane_distance_m"),
-            # ---- 执行的动作 ----
+            "inference_id": decision.get("inference_id"),
+            "observation_id": decision.get("observation_id"),
+            "observation_timestamp": decision.get("observation_timestamp"),
+            "observation_age_ms": (
+                round(float(observation_age_s) * 1000.0, 3)
+                if observation_age_s is not None else None
+            ),
+            "action_source": decision.get("action_source"),
+            "watchdog_reason": decision.get("watchdog_reason"),
             "state": action.intent,
-            "throttle": round(action.throttle, 4),
-            "brake": round(action.brake, 4),
-            "steer": round(action.steer, 4),
+            "throttle": round(float(action.throttle), 4),
+            "brake": round(float(action.brake), 4),
+            "steer": round(float(action.steer), 4),
+            # 逐帧 track 演化：完整数据在 inferences.jsonl，这里只留时间线必需的。
+            "tracks": self._frame_tracks(perceived),
         }
-        self._fp.write(json.dumps(record, ensure_ascii=False) + "\n")
+        for key in _FRAME_META_KEYS:
+            if key not in record:
+                record[key] = perceived.get(key)
+        self._write(self._fp, record)
         self._count += 1
+
+    def _write(self, fp: Any, record: dict) -> None:
+        fp.write(json.dumps(
+            json_safe(record), ensure_ascii=False, allow_nan=False
+        ) + "\n")
+        now = time.monotonic()
+        if now - self._last_flush >= FLUSH_INTERVAL_S:
+            self._flush_all()
+            self._last_flush = now
+
+    def _flush_all(self) -> None:
+        for fp in (self._fp, self._inference_fp, self._event_fp):
+            if not fp.closed:
+                fp.flush()
+
+    def record_inference_input(
+        self,
+        inference_id: str,
+        observation_id: str,
+        observation: Any,
+        adapter_name: str,
+        submitted_at_wall: float,
+    ) -> None:
+        image_file = None
+        if self.record_inference_images:
+            name = f"{inference_id}.png"
+            image = np.ascontiguousarray(observation.frame[:, :, ::-1])
+            if self._image_writer.submit(
+                self.inference_images_dir / name, image, self._inference_params
+            ):
+                image_file = f"inference_images/{name}"
+        self.write_inference({
+            "event": "submitted",
+            "inference_id": inference_id,
+            "observation_id": observation_id,
+            "adapter": adapter_name,
+            "submitted_at_wall": submitted_at_wall,
+            "observation": {
+                "observation_id": observation_id,
+                "timestamp": observation.timestamp,
+                "speed_mps": observation.speed_mps,
+                "instruction": observation.instruction,
+                "extra": observation.extra,
+                "image_file": image_file,
+                "image_shape": list(observation.frame.shape),
+            },
+        })
+
+    def write_inference(self, record: dict) -> None:
+        payload = {
+            "schema_version": 1,
+            "run_id": self.run_id,
+            "recorded_at_wall": time.time(),
+            **record,
+        }
+        self._write(self._inference_fp, payload)
+
+    def record_event(self, event_type: str, **fields: Any) -> None:
+        self._write(self._event_fp, {
+            "schema_version": 1,
+            "run_id": self.run_id,
+            "recorded_at_wall": time.time(),
+            "frame_id": self._count,
+            "event": event_type,
+            **fields,
+        })
 
     @property
     def count(self) -> int:
         return self._count
 
+    @property
+    def image_stats(self) -> dict:
+        return self._image_writer.stats()
+
     def close(self) -> None:
-        if not self._fp.closed:
-            self._fp.flush()
-            self._fp.close()
+        if self._closed:
+            return
+        self._closed = True
+        stats = self._image_writer.close()
+        if stats["dropped"] or stats["errors"]:
+            # 丢图必须留痕：否则「每次推理都有输入图」的重放前提会静默失效。
+            self._write(self._event_fp, {
+                "schema_version": 1,
+                "run_id": self.run_id,
+                "recorded_at_wall": time.time(),
+                "frame_id": self._count,
+                "event": "image_writer_summary",
+                **stats,
+            })
+        for fp in (self._fp, self._inference_fp, self._event_fp):
+            if not fp.closed:
+                fp.flush()
+                fp.close()
 
     def __enter__(self) -> "Recorder":
         return self
