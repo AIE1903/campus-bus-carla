@@ -31,3 +31,10 @@ UE 的 Skeleton `Sockets` 属性在 4.26 Python API 中是 protected，无法通
 - UE4.26 Python commandlet 导入成功（`LogFbx: Bones digested - 6`）；
 - 资产包可加载；`SkeletalMesh` 路径：
   `/Game/CampusBus/CampusBus_AIE1903.CampusBus_AIE1903_SM_MERGED_FbxScene_bus_C_0`
+
+## 车辆蓝图
+
+- `Unreal/CarlaUE4/Content/Carla/Blueprints/Vehicles/CampusBus/BP_CampusBus.uasset`
+- 由 `BP_AudiA2` 复制，`VehicleMesh` 已指向校巴 SkeletalMesh；
+- 车轮仍为 Audi 轮组件（未重建 12m 轮距）；
+- 未在 CARLA 中 spawn。
