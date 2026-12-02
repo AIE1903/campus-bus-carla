@@ -138,7 +138,10 @@ class _Recorder:
         with self._lock:
             self.count += 1
             self.frames.append(int(image.frame))
-            self.timestamps.append(float(image.timestamp.elapsed_seconds))
+            ts = image.timestamp
+            if hasattr(ts, "elapsed_seconds"):
+                ts = ts.elapsed_seconds
+            self.timestamps.append(float(ts))
             self.wall_times.append(now)
             self.latencies_ms.append(latency_ms)
             self.shapes.add((int(image.width), int(image.height)))
