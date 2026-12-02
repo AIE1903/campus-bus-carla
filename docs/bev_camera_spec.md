@@ -15,7 +15,7 @@
 | [test_camera_specs.py](../tests/test_camera_specs.py) | 提案与校验的纯 Python 用例 |
 | [test_ego_state.py](../tests/test_ego_state.py)、[test_mission_progress.py](../tests/test_mission_progress.py) | 位姿与任务反馈用例 |
 
-六路按 [contracts.py](../campus_vla/bev/contracts.py) 的 `CAMERA_LAYOUT`
+六路按 [contracts.py](../campus_vla/sim/camera_specs.py) 的 `CAMERA_LAYOUT`
 顺序返回，id 为 `front`、`rear`、`left_front`、`right_front`、
 `left_rear`、`right_rear`。`validate_specs()` 的返回值也按这个顺序排列，
 调用方不需要再排序。

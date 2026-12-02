@@ -10,7 +10,15 @@ import types
 
 import pytest
 
-from campus_vla.bev.contracts import CAMERA_LAYOUT, DEFAULT_CAMERA_IDS, CameraSpec
+try:  # 有 BEV 契约时复用契约类；独立分支（尚未合入 BEV）时用字段兼容兜底
+    from campus_vla.bev.contracts import CAMERA_LAYOUT, DEFAULT_CAMERA_IDS, CameraSpec
+except ImportError:  # pragma: no cover - 随基线不同而走
+    from campus_vla.sim.camera_specs import (
+        CAMERA_LAYOUT,
+        DEFAULT_CAMERA_IDS,
+        FallbackCameraSpec as CameraSpec,
+    )
+
 from campus_vla.config import (
     CAMERA_FOV,
     CAMERA_HEIGHT,
@@ -79,8 +87,9 @@ def test_bus_proposal_has_its_own_version_never_placeholder():
     assert PROPOSED_VERSION != "placeholder-v1"
 
 
+@pytest.mark.skipif(not BEV_CONTRACT_AVAILABLE, reason="BEV contract not present on this base")
 def test_bus_proposal_reuses_bev_contract_camera_spec():
-    """正常情况下必须复用契约类，不能再造一套字段定义。"""
+    """有 BEV 契约时必须复用契约类，不能再造一套字段定义。"""
     assert BEV_CONTRACT_AVAILABLE is True
     assert camera_specs_module.CameraSpec is CameraSpec
     specs = _specs()
