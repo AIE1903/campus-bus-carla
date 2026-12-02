@@ -1,4 +1,4 @@
-# Station / route-stop schema (A-side proposal)
+# Station / route-stop schema (simulation-side proposal)
 
 Source data: `cuhk-sz-campus-3d-models` v1.1 `stations/bus_stops.csv`
 (12 in-game bus-stop prefab placements: 3 upper / 1 middle / 8 lower).
