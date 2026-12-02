@@ -1,0 +1,33 @@
+# CampusBus_AIE1903 — UE4.26 资产导入记录
+
+源文件：`vehicles/CampusBus_AIE1903/CampusBus_AIE1903.fbx`（用户 GitHub v1.3）
+
+## 已导入
+
+| 项 | 值 |
+|---|---|
+| UE 资产 | `Unreal/CarlaUE4/Content/CampusBus/CampusBus_AIE1903.uasset` |
+| 大小 | 26,103,965 B |
+| 网格 | 102,144 顶点 / 144,839 三角面 / 39 材质 |
+| 骨骼 | `Vehicle_Base` + `Wheel_Front_Left/Right`、`Wheel_Rear_Left/Right` |
+| 物理资产 | 导入时生成，位于同一 package 内 |
+| 引擎 | UE4.26.2（CARLA fork，Windows x64） |
+
+## 相机
+
+CameraSpec v2 见 `camera_spec_v2.json`；安装面 `z=3.95`，侧向 `y=±1.50`。
+
+UE 的 Skeleton `Sockets` 属性在 4.26 Python API 中是 protected，无法通过 commandlet 写入；
+相机位先以 JSON/文档交付，装车后在编辑器里加 socket 或由 CARLA Python 按 transform 挂载。
+
+## 未完成
+
+- CARLA `Vehicle`/`VehicleWheel` 蓝图未生成：本机 CARLA 插件依赖（rpc/libcarla/StreetMap）未完整构建；
+- 未在 CARLA 中 spawn 校巴，未做六路实拍；
+- 资产仅覆盖 SkeletalMesh/骨骼/物理/材质，不含车辆蓝图。
+
+## 验证
+
+- UE4.26 Python commandlet 导入成功（`LogFbx: Bones digested - 6`）；
+- 资产包可加载；`SkeletalMesh` 路径：
+  `/Game/CampusBus/CampusBus_AIE1903.CampusBus_AIE1903_SM_MERGED_FbxScene_bus_C_0`
