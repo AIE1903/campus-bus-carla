@@ -38,3 +38,11 @@ UE 的 Skeleton `Sockets` 属性在 4.26 Python API 中是 protected，无法通
 - 由 `BP_AudiA2` 复制，`VehicleMesh` 已指向校巴 SkeletalMesh；
 - 车轮仍为 Audi 轮组件（未重建 12m 轮距）；
 - 未在 CARLA 中 spawn。
+
+## 车轮
+
+- 新建 `BP_CampusBus_FLW/FRW/RLW/RRW`（由 Audi 轮复制）；
+- `BP_CampusBus` 的 `WheelSetups` 已把四个轮类指向这四个新蓝图，骨骼名保持：
+  `Wheel_Front_Left/Right`、`Wheel_Rear_Left/Right`；
+- 轮半径属性在 VehicleWheel CDO 上不是可写 Python 属性，未改（仍为 Audi 默认半径）；
+- 未做物理/驾驶测试。
