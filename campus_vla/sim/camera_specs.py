@@ -54,11 +54,11 @@ PROPOSED_VERSION = "bus-proposed-v1"
 #: 校巴外形尺寸（米）：长 × 宽 × 高。提案的安装位由它推导。
 BUS_LENGTH_M = 12.0
 BUS_WIDTH_M = 2.55
-BUS_HEIGHT_M = 3.2
+BUS_HEIGHT_M = 3.5875  # 真实校巴资产包围盒高度（含顶置设备）
 
 #: 安装平面高度（米，相对地面／车辆原点）。
 #: 车顶 3.2 m + 支架 0.10 m；实际高度要扣掉悬挂压缩与载重，必须实测。
-ROOF_MOUNT_Z_M = round(BUS_HEIGHT_M + 0.10, 2)
+ROOF_MOUNT_Z_M = 3.70  # 车顶 3.5875 + 支架；与资产 README 一致
 
 
 @dataclass(frozen=True)
