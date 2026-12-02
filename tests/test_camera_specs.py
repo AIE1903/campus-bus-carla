@@ -82,7 +82,7 @@ def test_bus_proposal_covers_contract_order():
 def test_bus_proposal_has_its_own_version_never_placeholder():
     specs = _specs()
     assert {spec.config_version for spec in specs} == {PROPOSED_VERSION}
-    assert PROPOSED_VERSION == "bus-proposed-v1"
+    assert PROPOSED_VERSION == "bus-proposed-v2"
     # 提案值必须能和 C 侧占位值区分开，不能冒充标定结果
     assert PROPOSED_VERSION != "placeholder-v1"
 

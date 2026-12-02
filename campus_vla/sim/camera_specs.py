@@ -49,16 +49,16 @@ except ImportError:  # pragma: no cover - 只在把本文件单独拷出去时�
     CAMERA_PITCH_DEG = -19.0
 
 #: 提案版本的标识。看到它就说明**不是**实测标定结果。
-PROPOSED_VERSION = "bus-proposed-v1"
+PROPOSED_VERSION = "bus-proposed-v2"
 
 #: 校巴外形尺寸（米）：长 × 宽 × 高。提案的安装位由它推导。
 BUS_LENGTH_M = 12.0
-BUS_WIDTH_M = 2.55
+BUS_WIDTH_M = 3.1477  # 包围盒宽度（含后视镜）；车身本体约 2.55
 BUS_HEIGHT_M = 3.5875  # 真实校巴资产包围盒高度（含顶置设备）
 
 #: 安装平面高度（米，相对地面／车辆原点）。
 #: 车顶 3.2 m + 支架 0.10 m；实际高度要扣掉悬挂压缩与载重，必须实测。
-ROOF_MOUNT_Z_M = 3.70  # 车顶 3.5875 + 支架；与资产 README 一致
+ROOF_MOUNT_Z_M = 3.95  # 车顶 3.5875 + 支架 0.36；避免车顶/空调遮挡
 
 
 @dataclass(frozen=True)
@@ -153,16 +153,16 @@ DEFAULT_CAMERA_IDS = _DEFAULT_CAMERA_IDS
 #: 侧面相机放在车顶纵梁上、距车尾／车头约 1.8 m 处，前后对向。
 #: ⚠️ CARLA 0.9.16 没有 12 m 校巴蓝图，最长替身 european_hgv 只有 7.94 m；
 #: 在替身车上 x=±5.0 会超出车头/车尾，verify_bev_rig.py 会在 mount_fit 报警告。
-#: 横向位置：车宽 2.55 m，车顶纵梁约内收 0.095 m -> y=±1.18。
+#: 横向位置：车身本体约 2.55 m，侧向支架外移到 y=±1.50（仍在外后视镜包围盒内）。
 #: 俯仰：front 沿用 config 的 -19°（单目测距标定值）；rear -15°；
 #: 侧面 -12°（更接近水平，保证 12 m 车身中段仍能看到地面）。
 _PROPOSED_MOUNTS: Dict[str, Tuple[float, float, float, float, float, float]] = {
     "front": (5.0, 0.0, ROOF_MOUNT_Z_M, 0.0, CAMERA_PITCH_DEG, CAMERA_FOV),
     "rear": (-5.0, 0.0, ROOF_MOUNT_Z_M, 180.0, -15.0, 110.0),
-    "left_front": (4.2, -1.18, ROOF_MOUNT_Z_M, 180.0, -12.0, 110.0),
-    "right_front": (4.2, 1.18, ROOF_MOUNT_Z_M, 180.0, -12.0, 110.0),
-    "left_rear": (-4.2, -1.18, ROOF_MOUNT_Z_M, 0.0, -12.0, 110.0),
-    "right_rear": (-4.2, 1.18, ROOF_MOUNT_Z_M, 0.0, -12.0, 110.0),
+    "left_front": (4.2, -1.50, ROOF_MOUNT_Z_M, 180.0, -12.0, 110.0),
+    "right_front": (4.2, 1.50, ROOF_MOUNT_Z_M, 180.0, -12.0, 110.0),
+    "left_rear": (-4.2, -1.50, ROOF_MOUNT_Z_M, 0.0, -12.0, 110.0),
+    "right_rear": (-4.2, 1.50, ROOF_MOUNT_Z_M, 0.0, -12.0, 110.0),
 }
 
 #: 朝向判定容差（度）。与 ``bev.rig.validate_rig`` 保持一致。
