@@ -1,0 +1,14 @@
+# 任务层 P0-M03/M04：前方 40 m 持续占道。
+# 底层 YOLO 应优先停车；任务层不能因为计划是 go_forward(100) 就绕过安全层。
+name: mission_blocked_40
+description: 静止起步、前方 40 m 有车占道；用于障碍优先与视觉反事实证明
+route_length_m: 140
+ego:
+  initial_speed_mps: 0
+targets:
+  - kind: vehicle
+    blueprint: vehicle.audi.tt
+    offset_m: 40
+    lateral_m: 0
+expect:
+  collision: false

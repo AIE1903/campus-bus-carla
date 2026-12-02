@@ -47,6 +47,20 @@ _FRAME_META_KEYS = (
     "stop_suppressed_unconfirmed",
     "time_rewound",
     "history_length",
+    # ---- 任务层（mission）逐帧诊断；旧 run 没有这些键时为 None ----
+    "mission_id",
+    "plan_id",
+    "plan_revision",
+    "mission_state",
+    "mission_progress_m",
+    "mission_remaining_m",
+    "mission_target_m",
+    "mission_stop_reason",
+    "mission_action_intent",
+    "obstacle_action_intent",
+    "composition",
+    "unsupported_steer",
+    "mission_action_time_ms",
 )
 
 
@@ -199,6 +213,7 @@ class Recorder:
         self.images_dir = self.dir / "images"
         self.images_dir.mkdir(parents=True, exist_ok=True)
         self.inference_images_dir = self.dir / "inference_images"
+        self.mission_images_dir = self.dir / "mission_images"
         self.record_inference_images = bool(record_inference_images)
         if self.record_inference_images:
             self.inference_images_dir.mkdir(parents=True, exist_ok=True)
@@ -231,6 +246,10 @@ class Recorder:
         self._fp = open(self.dir / "frames.jsonl", "w", encoding="utf-8")
         self._inference_fp = open(self.dir / "inferences.jsonl", "w", encoding="utf-8")
         self._event_fp = open(self.dir / "events.jsonl", "w", encoding="utf-8")
+        #: 任务记录懒创建：旧 run 不因为没跑任务而多一个空文件。
+        self._mission_fp: Optional[Any] = None
+        #: 主循环和 AgentLoop 工作线程都可能写事件，JSONL 追加必须串行化。
+        self._write_lock = threading.RLock()
         self._count = 0
         self._last_flush = time.monotonic()
         self._closed = False
@@ -298,6 +317,12 @@ class Recorder:
             ),
             "action_source": decision.get("action_source"),
             "watchdog_reason": decision.get("watchdog_reason"),
+            # 任务字段：推理帧来自 Action.meta；规划前/首帧由 decision 兜底。
+            "mission_id": perceived.get("mission_id") or decision.get("mission_id"),
+            "plan_id": perceived.get("plan_id") or decision.get("plan_id"),
+            "mission_state": (
+                perceived.get("mission_state") or decision.get("mission_state")
+            ),
             "state": action.intent,
             "throttle": round(float(action.throttle), 4),
             "brake": round(float(action.brake), 4),
@@ -312,17 +337,18 @@ class Recorder:
         self._count += 1
 
     def _write(self, fp: Any, record: dict) -> None:
-        fp.write(json.dumps(
-            json_safe(record), ensure_ascii=False, allow_nan=False
-        ) + "\n")
-        now = time.monotonic()
-        if now - self._last_flush >= FLUSH_INTERVAL_S:
-            self._flush_all()
-            self._last_flush = now
+        with self._write_lock:
+            fp.write(json.dumps(
+                json_safe(record), ensure_ascii=False, allow_nan=False
+            ) + "\n")
+            now = time.monotonic()
+            if now - self._last_flush >= FLUSH_INTERVAL_S:
+                self._flush_all()
+                self._last_flush = now
 
     def _flush_all(self) -> None:
-        for fp in (self._fp, self._inference_fp, self._event_fp):
-            if not fp.closed:
+        for fp in (self._fp, self._inference_fp, self._event_fp, self._mission_fp):
+            if fp is not None and not fp.closed:
                 fp.flush()
 
     def record_inference_input(
@@ -377,9 +403,45 @@ class Recorder:
             **fields,
         })
 
+    def write_mission(self, record: dict) -> None:
+        """追加一条任务生命周期记录；``missions.jsonl`` 在首次写入时创建。"""
+        with self._write_lock:
+            if self._mission_fp is None:
+                self._mission_fp = open(
+                    self.dir / "missions.jsonl", "w", encoding="utf-8"
+                )
+            payload = {
+                "schema_version": 1,
+                "run_id": self.run_id,
+                "recorded_at_wall": time.time(),
+                **record,
+            }
+            self._write(self._mission_fp, payload)
+
+    def save_mission_image(self, image: Any, name: str) -> str:
+        """同步保存计划所依据的 RGB 图，返回相对路径。
+
+        规划前只写一张图，同步写盘不会影响 20 Hz 控制；它必须成功，否则
+        「计划来自哪张图」的追溯就不完整。
+        """
+        import cv2
+
+        self.mission_images_dir.mkdir(parents=True, exist_ok=True)
+        safe_name = Path(str(name)).name
+        if not safe_name.lower().endswith(".png"):
+            safe_name += ".png"
+        path = self.mission_images_dir / safe_name
+        bgr = np.ascontiguousarray(image[:, :, ::-1])
+        _imwrite_unicode(path, bgr, [int(cv2.IMWRITE_PNG_COMPRESSION), 3])
+        return f"mission_images/{path.name}"
+
     @property
     def count(self) -> int:
         return self._count
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
 
     @property
     def image_stats(self) -> dict:
@@ -400,8 +462,8 @@ class Recorder:
                 "event": "image_writer_summary",
                 **stats,
             })
-        for fp in (self._fp, self._inference_fp, self._event_fp):
-            if not fp.closed:
+        for fp in (self._fp, self._inference_fp, self._event_fp, self._mission_fp):
+            if fp is not None and not fp.closed:
                 fp.flush()
                 fp.close()
 

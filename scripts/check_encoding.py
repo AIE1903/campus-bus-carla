@@ -31,6 +31,7 @@ DEFAULT_TARGETS = [
     "docs/vla-contract.md",
     "docs/decision-foundation.md",
     "docs/bev-contract.md",
+    "docs/mission-agent.md",
     "maps/README.md",
 ]
 

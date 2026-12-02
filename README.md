@@ -244,8 +244,18 @@ scripts/run_demo.py              入口
   │     loop.py       主循环：hold-last + watchdog
   │     inference.py  适配器异常／非法动作校验
   │
+  ├── campus_vla/mission/        VLM 任务层（低频规划，非逐帧控制）
+  │     schema.py     计划 schema / 严格解析 / 身份校验
+  │     planner.py    JSON 规划器与共同接口
+  │     qwen_planner.py  Qwen2.5-VL 惰性加载与 prompt
+  │     executor.py   目标锁存、状态机、停稳确认
+  │     rule.py       剩余距离 → 任务速度约束
+  │     composer.py   与底层障碍动作取更保守者
+  │     adapter.py    把任务层包成现有 VLAAdapter
+  │     runner.py     预规划停车、超时、记录与总结
+  │
   └── campus_vla/                记录与评估
-        recorder.py   逐帧＋推理生命周期＋事件落盘
+        recorder.py   逐帧＋推理生命周期＋事件＋missions 落盘
         run_info.py   代码 commit／dirty 运行清单
         metrics.py    五类指标（纯函数，可脱机重算）
         config.py     相机／速度／记录默认值
@@ -333,6 +343,39 @@ CLI 确定性已有离线测试；单帧／时序真实场景对照仍未运行�
 
 ---
 
+## VLM 任务 Agent（本地代码路径）
+
+第一版是「自然语言任务＋当前图像→受限技能→确定性执行」，不是逐帧 VLA。Qwen 只在任务开始
+低频产计划；计划经严格 JSON/白名单/参数校验后交给 `MissionExecutor`，任务速度约束再与现有
+YOLO＋规则障碍动作取更保守者，复用 `AgentLoop` 的 hold-last／watchdog／记录。模型不输出油门、
+刹车、转向、坐标或路线，也不能生成 `resume`。
+
+```powershell
+# 结构化对照（显式 JSON 文件，不是实时 VLM）
+python scripts/run_mission.py --scenario mission_free_100 `
+  --adapter yolo_rule --planner json `
+  --mission-file missions/go_forward_100.json --record-inference-images
+
+# 实时 Qwen（需要 requirements-qwen.txt；缺依赖会启动前失败，不静默回退）
+python scripts/run_mission.py --scenario mission_free_100 `
+  --adapter yolo_rule --planner qwen `
+  --instruction "沿当前直道前进100米，最后停稳" --record-inference-images
+```
+
+`missions.jsonl` 保存计划原文、校验后计划、状态迁移、目标/停稳/超调和失败原因；
+`frames.jsonl` 逐帧带 `mission_id/plan_id/mission_state/remaining/stop_reason`。
+`--planner json` 的 run 标为 `planner_type=json`、`realtime_vlm=false`，不能写成实时 VLM。
+暂停／中止也会使已完成但尚未采用的旧推理失效，恢复后只接受新观测产生的动作。规划超时后可用
+`--plan-late-grace-s` 有界等待迟到留痕，但不会执行迟到计划，也不能保证卡死线程退出。
+离线计划评估用 `evidence_mode=static_saved/qwen_live` 区分预填文本与实际模型调用；
+`--strict` 校验结构／图像配对，`--require-visual` 进一步要求真实 Qwen 视觉证据。
+
+**当前边界**：代码和纯 Python 测试已完成；没有运行 CARLA 或真实 Qwen，不能宣称 100 m 闭环、
+视觉反事实或停稳精度已经验收。完整契约、状态表、记录字段和未实现项见
+[`docs/mission-agent.md`](docs/mission-agent.md)。
+
+---
+
 ## 场景
 
 `scenarios/*.yaml` 是纯数据，不含代码。加一个测试场景不用改 Python：
@@ -345,6 +388,8 @@ CLI 确定性已有离线测试；单帧／时序真实场景对照仍未运行�
 | `pedestrian_crossing` | 行人横穿 | 停车让行、不碰撞 |
 | `dynamic_traffic` | TM 驱动的 12 辆背景车 | 不碰撞、跑完 |
 | `scan_matrix` | 速度 × 距离参数扫描 | 批量实验 |
+| `mission_free_100` | 静止起步、空路、100 m 任务 | 任务执行器停稳后 `SUCCEEDED` |
+| `mission_blocked_40` | 前方 40 m 持续占道 | 底层障碍优先，任务不能绕过安全层 |
 
 ---
 
@@ -430,6 +475,13 @@ python scripts/run_eval.py runs/<run_id> --protection-policy exclude
 - **语义分割不可用**：导入的网格全部归在 `Terrain` 一类
 - **行人 AI 导航不可用**：缺 `FBX2OBJ.exe`，`controller.ai.walker` 用不了
 - **推理和 CARLA 抢 GPU**：8 GB 显存只能跑 CARLA + 小模型
+- **任务 Agent 尚未真实验收**：`mission/` 的代码与纯 Python 测试已完成，但未跑 CARLA／Qwen；
+  停稳阈值、超调和距离上下界是暂定值，D／仿真冻结前不能宣称精确停车
+- **任务层首版只做直道单技能**：不接多图历史、BEV、路线/车站和模型反馈重规划；`progress_m`
+  是直道前向投影，不是弯道弧长
+- **任务暂停/中止由 `mission_supervisor` override 强制制动**，旧在飞推理不会继续巡航；但规划
+  仍是 Python 线程，永久卡住时 `os._exit` 只是 CLI 兜底，不是进程隔离或线程回收，迟到结果也
+  只在 Recorder 仍可写时留痕
 
 ### 开发注意：别用 PowerShell 改含中文的文件
 
@@ -449,10 +501,10 @@ Set-Content x.md -Value $t -Encoding UTF8
 ## 目录
 
 ```
-campus_vla/          代码（见上面「结构」）
+campus_vla/          代码（见上面「结构」；mission/ 为任务 Agent 层）
 scenarios/           场景即考卷
-scripts/             run_demo / run_eval / summarize_run / annotate_run /
-scripts/             run_demo / run_eval / summarize_run / annotate_run /
+missions/            结构化任务文件与离线计划用例样例
+scripts/             run_demo / run_eval / run_mission / eval_mission_plans /
                      replay_decisions / replay_temporal / calibrate_camera /
                      camera_geometry / check_encoding / check_links / 地图导入工具
 docs/                DEPLOY.md（部署指南）
@@ -463,7 +515,8 @@ docs/                DEPLOY.md（部署指南）
                      meeting-2026-11-27.md（11.27 组会纪要，任务与负责人）
                      decision-foundation.md（记录／watchdog／重放 Draft）
                      bev-contract.md（六路 BEV 契约与采集接线 Draft）
-tests/               纯 Python 单测，不需要 CARLA（126 个）
+                     mission-agent.md（VLM 任务 Agent 契约与验证边界）
+tests/               纯 Python 单测，不需要 CARLA
 maps/                LG600.xodr（路网）+ LG600_environment.fbx（几何源文件）
 ```
 
@@ -483,8 +536,9 @@ README 被编码工具弄坏，且场景结果一度和实际不符）。
 | `scripts/install_campus_map.py`、地图产物 | `docs/DEPLOY.md` 第 3–4 步 + GitHub Release 说明 |
 | `agent/loop.py`、`recorder.py`、`perception/measurement.py`、决策重放 | 本 README「结构／一次 tick／关键设计」+ `docs/decision-foundation.md` + `docs/vla-contract.md` |
 | `campus_vla/temporal/`、`rule_temporal.py`、`replay_temporal.py` | 本 README「多帧时序／结构／目录」+ 根目录多帧实施方案的状态边界 |
+| `campus_vla/mission/`、`scripts/run_mission.py`、`missions/` | 本 README「VLM 任务 Agent／场景／目录」+ `docs/mission-agent.md` |
 | 新增/删除任何文档 | 本 README 的「目录」章节 + `scripts/check_encoding.py` + `tests/test_docs_encoding.py` |
-| 任何改动 | 提交前跑 `python scripts/check_encoding.py`、`python scripts/check_links.py` 和 `pytest`（126 条） |
+| 任何改动 | 提交前跑 `python scripts/check_encoding.py`、`python scripts/check_links.py` 和 `pytest` |
 
 两条硬规矩：
 

@@ -25,6 +25,7 @@ DOCS = [
     ROOT / "docs" / "vla-contract.md",
     ROOT / "docs" / "decision-foundation.md",
     ROOT / "docs" / "bev-contract.md",
+    ROOT / "docs" / "mission-agent.md",
     ROOT / "maps" / "README.md",
 ]
 

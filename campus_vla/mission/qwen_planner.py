@@ -1,0 +1,260 @@
+"""Qwen2.5-VL 低频任务规划器。
+
+模型只负责「当前图像 + 自然语言任务 → 受限技能计划」，不输出油门、制动、
+转向、坐标或路线。依赖是可选安装；缺依赖时抛 ``PlannerUnavailable``，由运行器
+失败停车并明确提示，不能静默退回 JSON。
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import time
+from typing import Any, Dict, List, Optional
+
+from ..config import MISSION_MAX_DISTANCE_M, MISSION_MIN_DISTANCE_M
+from .planner import PlannerUnavailable
+from .schema import MissionRequest, PlannerOutput
+
+PROMPT_VERSION = "mission-prompt-v1"
+DEFAULT_MODEL_ID = "Qwen/Qwen2.5-VL-7B-Instruct"
+
+_REQUIRED_MODULES = ("torch", "transformers", "qwen_vl_utils", "PIL")
+
+
+def _system_prompt(min_distance_m: float, max_distance_m: float) -> str:
+    return (
+        "你是校园自动驾驶系统的任务规划器。"
+        "你只能输出一个 JSON 对象，不能输出解释、Markdown、代码围栏或多余文字。\n"
+        "可用技能只有两个：\n"
+        "1. go_forward(distance_m)：沿当前直道前进指定距离；\n"
+        "2. stop：保持停车，不执行前进任务。\n"
+        f"distance_m 必须在 [{min_distance_m:.1f}, {max_distance_m:.1f}] 米之间。\n"
+        "判断规则：\n"
+        "- 只根据当前图像判断前方道路是否可通行；被车辆、行人或障碍物占用时选择 stop；\n"
+        "- 用户明确要求前进且道路可通行时选择 go_forward，距离取用户要求的米数；\n"
+        "- 不输出坐标、路线、油门、刹车、转向或未列出的技能；\n"
+        "- 不确定时选择 stop。\n"
+        '输出示例：{"version": 1, "skills": [{"name": "go_forward", "distance_m": 100.0}]}\n'
+        '或：{"version": 1, "skills": [{"name": "stop"}]}'
+    )
+
+
+class QwenMissionPlanner:
+    """Qwen2.5-VL 的惰性加载封装；首次 plan 时才载入权重。"""
+
+    name = "qwen_mission"
+    planner_type = "qwen"
+    requires_image = True
+    prompt_version = PROMPT_VERSION
+
+    def __init__(
+        self,
+        model_id: str = DEFAULT_MODEL_ID,
+        *,
+        model_revision: Optional[str] = None,
+        device_map: Optional[str] = "auto",
+        max_new_tokens: int = 128,
+        min_distance_m: float = MISSION_MIN_DISTANCE_M,
+        max_distance_m: float = MISSION_MAX_DISTANCE_M,
+    ) -> None:
+        if min_distance_m <= 0.0 or max_distance_m <= min_distance_m:
+            raise ValueError("距离上下界必须为正且 max > min")
+        self.model_id = str(model_id)
+        self.model_revision = model_revision
+        self.device_map = device_map
+        self.max_new_tokens = int(max_new_tokens)
+        self.min_distance_m = float(min_distance_m)
+        self.max_distance_m = float(max_distance_m)
+        self._model: Any = None
+        self._processor: Any = None
+        self._model_commit_hash: Optional[str] = None
+        self._model_name_or_path: Optional[str] = None
+        self._runtime_versions: Dict[str, str] = {}
+        self.last_output: Optional[PlannerOutput] = None
+
+    # ------------------------------------------------------------ 依赖与加载
+
+    def ensure_available(self) -> None:
+        missing = [
+            name for name in _REQUIRED_MODULES
+            if importlib.util.find_spec(name) is None
+        ]
+        if missing:
+            raise PlannerUnavailable(
+                "Qwen 规划器缺少依赖: "
+                + ", ".join(missing)
+                + "。请先安装 requirements-qwen.txt；或使用 --planner json 跑结构化对照。"
+            )
+
+    def _load(self) -> None:
+        if self._model is not None and self._processor is not None:
+            return
+        self.ensure_available()
+        import torch
+        try:
+            from transformers import AutoProcessor, Qwen2_5_VLForConditionalGeneration
+        except ImportError as exc:
+            raise PlannerUnavailable(
+                "当前 transformers 没有 Qwen2.5-VL 支持，请升级 transformers"
+            ) from exc
+
+        dtype = torch.float16 if torch.cuda.is_available() else torch.float32
+        model_kwargs: Dict[str, Any] = {"torch_dtype": dtype}
+        if self.device_map:
+            model_kwargs["device_map"] = self.device_map
+        if self.model_revision:
+            model_kwargs["revision"] = self.model_revision
+        self._model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
+            self.model_id, **model_kwargs
+        )
+
+        processor_kwargs: Dict[str, Any] = {}
+        if self.model_revision:
+            processor_kwargs["revision"] = self.model_revision
+        self._processor = AutoProcessor.from_pretrained(self.model_id, **processor_kwargs)
+        config = getattr(self._model, "config", None)
+        self._model_commit_hash = getattr(config, "_commit_hash", None)
+        self._model_name_or_path = (
+            getattr(config, "name_or_path", None)
+            or getattr(self._processor, "name_or_path", None)
+        )
+        self._runtime_versions = self._collect_runtime_versions()
+
+    @staticmethod
+    def _collect_runtime_versions() -> Dict[str, str]:
+        versions: Dict[str, str] = {}
+        try:
+            import torch
+
+            versions["torch"] = str(torch.__version__)
+        except Exception:  # noqa: BLE001 - 版本诊断不能影响规划
+            pass
+        try:
+            import transformers
+
+            versions["transformers"] = str(transformers.__version__)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            from importlib import metadata
+
+            versions["qwen-vl-utils"] = metadata.version("qwen-vl-utils")
+        except Exception:  # noqa: BLE001
+            pass
+        return versions
+
+    # ------------------------------------------------------------ prompt
+
+    def build_messages(self, request: MissionRequest) -> List[Dict[str, Any]]:
+        """构造 Qwen chat messages；测试可直接检查文本部分。"""
+        if request.frame is None:
+            raise PlannerUnavailable("Qwen 规划需要当前图像，request.frame 为空")
+        from PIL import Image
+        import numpy as np
+
+        frame = np.asarray(request.frame)
+        if frame.ndim != 3 or frame.shape[2] != 3:
+            raise ValueError("request.frame 必须是 (H, W, 3) RGB 图像")
+        if frame.dtype != np.uint8:
+            frame = frame.astype(np.uint8)
+        image = Image.fromarray(frame)
+
+        return [
+            {
+                "role": "system",
+                "content": [{
+                    "type": "text",
+                    "text": _system_prompt(request.min_distance_m, request.max_distance_m),
+                }],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image", "image": image},
+                    {"type": "text", "text": str(request.instruction)},
+                ],
+            },
+        ]
+
+    # ------------------------------------------------------------ 推理
+
+    def plan(self, request: MissionRequest) -> PlannerOutput:
+        started = time.time()
+        self._load()
+        text = self._generate(request)
+        ended = time.time()
+        output = PlannerOutput(
+            text=str(text),
+            planner_type=self.planner_type,
+            model_id=self.model_id,
+            model_revision=self.model_revision,
+            prompt_version=self.prompt_version,
+            model_commit_hash=self._model_commit_hash,
+            runtime_versions=dict(self._runtime_versions),
+            started_at_wall=started,
+            ended_at_wall=ended,
+            decode_config={
+                "do_sample": False,
+                "max_new_tokens": self.max_new_tokens,
+            },
+            cuda_max_memory_mb=self._cuda_max_memory_mb(),
+        )
+        self.last_output = output
+        return output
+
+    def _generate(self, request: MissionRequest) -> str:
+        messages = self.build_messages(request)
+        from qwen_vl_utils import process_vision_info
+
+        text = self._processor.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True
+        )
+        image_inputs, video_inputs = process_vision_info(messages)
+        inputs = self._processor(
+            text=[text],
+            images=image_inputs,
+            videos=video_inputs,
+            padding=True,
+            return_tensors="pt",
+        )
+        inputs = inputs.to(self._model.device)
+        generated = self._model.generate(
+            **inputs,
+            max_new_tokens=self.max_new_tokens,
+            do_sample=False,
+        )
+        trimmed = [
+            output[len(input_ids):]
+            for input_ids, output in zip(inputs.input_ids, generated)
+        ]
+        return self._processor.batch_decode(
+            trimmed,
+            skip_special_tokens=True,
+            clean_up_tokenization_spaces=False,
+        )[0]
+
+    def _cuda_max_memory_mb(self) -> Optional[float]:
+        try:
+            import torch
+
+            if not torch.cuda.is_available():
+                return None
+            return round(torch.cuda.max_memory_allocated() / (1024.0 * 1024.0), 1)
+        except Exception:  # noqa: BLE001 - 资源诊断不能影响规划结果
+            return None
+
+    def describe(self) -> Dict[str, Any]:
+        return {
+            "planner_type": self.planner_type,
+            "model_id": self.model_id,
+            "model_revision": self.model_revision,
+            "model_commit_hash": self._model_commit_hash,
+            "model_name_or_path": self._model_name_or_path,
+            "prompt_version": self.prompt_version,
+            "device_map": self.device_map,
+            "max_new_tokens": self.max_new_tokens,
+            "decode": {"do_sample": False},
+            "distance_limits_m": [self.min_distance_m, self.max_distance_m],
+            "runtime_versions": dict(self._runtime_versions),
+            "realtime_vlm": True,
+        }

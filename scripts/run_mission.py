@@ -1,0 +1,231 @@
+"""跑一次 VLM 自然语言任务：CARLA + 任务规划器 + 现有安全底座。
+
+示例：
+    python scripts/run_mission.py --scenario mission_free_100 \
+      --adapter yolo_rule --planner json \
+      --mission-file missions/go_forward_100.json
+
+    python scripts/run_mission.py --scenario mission_free_100 \
+      --adapter yolo_rule --planner qwen \
+      --instruction "沿当前直道前进100米，最后停稳"
+
+``--planner json`` 是显式结构化对照/回退；同一个 run 不会静默切换规划器。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from campus_vla import scenarios  # noqa: E402
+from campus_vla.config import (  # noqa: E402
+    MISSION_MAX_DISTANCE_M,
+    MISSION_MAX_PLAN_OBSERVATION_AGE_S,
+    MISSION_MIN_DISTANCE_M,
+    MISSION_PLAN_LATE_GRACE_S,
+    MISSION_PLAN_MAX_S,
+    MISSION_POST_FAILURE_HOLD_S,
+    MISSION_STANDSTILL_HOLD_S,
+    MISSION_STANDSTILL_MPS,
+)
+from campus_vla.mission.executor import MissionExecutor  # noqa: E402
+from campus_vla.mission.planner import JsonMissionPlanner, PlannerUnavailable  # noqa: E402
+from campus_vla.mission.qwen_planner import QwenMissionPlanner  # noqa: E402
+from campus_vla.mission.rule import MissionRule  # noqa: E402
+from campus_vla.mission.runner import generate_mission_id, run_mission_session  # noqa: E402
+from campus_vla.recorder import Recorder  # noqa: E402
+from campus_vla.run_info import git_state  # noqa: E402
+from campus_vla.vla.registry import available, build  # noqa: E402
+
+
+def _adapter_config(adapter) -> object:
+    describe = getattr(adapter, "describe", None)
+    if callable(describe):
+        return describe()
+    return getattr(adapter, "config", None)
+
+
+def _build_planner(args):
+    if args.planner == "json":
+        if not args.mission_file:
+            raise SystemExit("--planner json 必须提供 --mission-file")
+        return JsonMissionPlanner(Path(args.mission_file))
+    if not args.instruction:
+        raise SystemExit("--planner qwen 必须提供 --instruction")
+    return QwenMissionPlanner(
+        model_id=args.model,
+        model_revision=args.model_revision,
+    )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="VLM 自然语言任务 Agent（受限技能）")
+    parser.add_argument("--scenario", default="mission_free_100")
+    parser.add_argument("--adapter", default="yolo_rule",
+                        help=f"底层障碍适配器，可选: {', '.join(available())}")
+    parser.add_argument("--planner", choices=["json", "qwen"], default="json")
+    parser.add_argument("--mission-file", default=None,
+                        help="结构化计划文件（planner=json 必填）")
+    parser.add_argument("--instruction", default=None,
+                        help="自然语言任务（planner=qwen 必填）")
+    parser.add_argument("--model", default="Qwen/Qwen2.5-VL-7B-Instruct")
+    parser.add_argument("--model-revision", default=None)
+    parser.add_argument("--max-plan-s", type=float, default=MISSION_PLAN_MAX_S,
+                        help="单次规划墙钟超时；超时后保持停车")
+    parser.add_argument("--plan-late-grace-s", type=float, default=MISSION_PLAN_LATE_GRACE_S,
+                        help="超时后仅为迟到留痕等待的墙钟窗口；不执行迟到计划")
+    parser.add_argument("--duration", type=float, default=120.0,
+                        help="任务最长仿真时长（秒）")
+    parser.add_argument("--hold-s", type=float, default=MISSION_POST_FAILURE_HOLD_S,
+                        help="规划失败后保持 STOP 并记录的时长")
+    parser.add_argument("--town", default=None, help="覆盖场景文件里的 town")
+    parser.add_argument("--run-id", default=None)
+    parser.add_argument("--mission-id", default=None)
+    parser.add_argument("--no-render", action="store_true")
+    parser.add_argument("--max-inference-s", type=float, default=5.0,
+                        help="底层障碍适配器在飞推理超时")
+    parser.add_argument("--max-observation-age-s", type=float, default=1.0,
+                        help="底层动作允许的来源观测年龄（仿真秒）")
+    parser.add_argument("--record-inference-images", action="store_true",
+                        help="保存每次底层推理输入；任务计划图始终单独保存")
+    parser.add_argument("--pause-at-m", type=float, default=None,
+                        help="受控测试钩子：到达该里程时外部暂停")
+    parser.add_argument("--resume-after-s", type=float, default=None,
+                        help="受控测试钩子：暂停多少仿真秒后恢复")
+    args = parser.parse_args()
+
+    spec = scenarios.load(args.scenario)
+    ego_cfg = spec.get("ego") or {}
+    town = args.town or spec.get("town")
+    mission_id = args.mission_id or generate_mission_id()
+    instruction = args.instruction or "结构化任务（JSON 文件）"
+
+    planner = _build_planner(args)
+    try:
+        planner.ensure_available()
+    except PlannerUnavailable as exc:
+        print(f"规划器不可用: {exc}", file=sys.stderr)
+        return 2
+
+    obstacle = build(args.adapter)
+    rule = MissionRule()
+
+    from campus_vla.sim.scenario import build as build_scenario
+    from campus_vla.sim.world import CarlaEnv
+
+    env = CarlaEnv(
+        town=town,
+        render=not args.no_render,
+        ego_blueprint=ego_cfg.get("blueprint"),
+    )
+    runtime = None
+    try:
+        runtime = build_scenario(env, spec)
+        mission_config = MissionExecutor(
+            "meta",
+            rule=rule,
+            standstill_mps=MISSION_STANDSTILL_MPS,
+            standstill_hold_s=MISSION_STANDSTILL_HOLD_S,
+        ).describe()
+        mission_config.update({
+            "min_distance_m": MISSION_MIN_DISTANCE_M,
+            "max_distance_m": MISSION_MAX_DISTANCE_M,
+            "max_plan_observation_age_s": MISSION_MAX_PLAN_OBSERVATION_AGE_S,
+            "max_plan_s": args.max_plan_s,
+            "plan_late_grace_s": args.plan_late_grace_s,
+            "post_failure_hold_s": args.hold_s,
+            "max_inference_s": args.max_inference_s,
+            "max_observation_age_s": args.max_observation_age_s,
+        })
+        meta = {
+            "adapter": "mission_agent",
+            "adapter_class": "campus_vla.mission.adapter.MissionAdapter",
+            "adapter_config": {
+                "obstacle": _adapter_config(obstacle),
+                "mission": mission_config,
+            },
+            "obstacle_adapter": args.adapter,
+            "planner_type": planner.planner_type,
+            "planner_config": planner.describe(),
+            "realtime_vlm": planner.planner_type == "qwen",
+            "mission_schema_version": 1,
+            "mission_config": mission_config,
+            "mission_id": mission_id,
+            "mission_instruction": instruction,
+            "mission_file": args.mission_file,
+            "render_mode": "no_render" if args.no_render else "rgb",
+            "vehicle_dynamics_blueprint": str(env.ego.type_id),
+            # 首版尚未接路线/站点 registry，显式留空而不是假装已绑定。
+            "route_id": None,
+            "station_ids": [],
+            **git_state(),
+            "python_version": sys.version.split()[0],
+            "town": town,
+            "map": env.world.get_map().name,
+            "route_length_m": runtime.route_length_m,
+            "duration_s": args.duration,
+            "max_plan_s": args.max_plan_s,
+            "max_inference_s": args.max_inference_s,
+            "max_observation_age_s": args.max_observation_age_s,
+        }
+        with Recorder(
+            run_id=args.run_id,
+            scenario=args.scenario,
+            meta=meta,
+            record_inference_images=args.record_inference_images,
+        ) as recorder:
+            result = run_mission_session(
+                env=env,
+                runtime=runtime,
+                planner=planner,
+                obstacle_adapter=obstacle,
+                recorder=recorder,
+                instruction=instruction,
+                mission_id=mission_id,
+                max_plan_s=args.max_plan_s,
+                plan_late_grace_s=args.plan_late_grace_s,
+                max_duration_s=args.duration,
+                post_failure_hold_s=args.hold_s,
+                max_inference_s=args.max_inference_s,
+                max_observation_age_s=args.max_observation_age_s,
+                pause_at_m=args.pause_at_m,
+                resume_after_s=args.resume_after_s,
+                rule=rule,
+            )
+
+        stats = {
+            **result["loop"],
+            "scenario": args.scenario,
+            "adapter": "mission_agent",
+            "obstacle_adapter": args.adapter,
+            "planner_type": planner.planner_type,
+            "town": town,
+            "route_length_m": runtime.route_length_m,
+            "mission": result["mission"],
+            "image_writer": recorder.image_stats,
+        }
+        (recorder.dir / "summary.json").write_text(
+            json.dumps(stats, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        print(json.dumps(stats, ensure_ascii=False, indent=2))
+        print(f"\n产物目录: {recorder.dir}")
+        print("任务记录:   missions.jsonl；逐帧字段见 frames.jsonl")
+        sys.stdout.flush()
+    finally:
+        if runtime is not None:
+            runtime.close()
+        env.close()
+
+    return 0
+
+
+if __name__ == "__main__":
+    code = main()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)
