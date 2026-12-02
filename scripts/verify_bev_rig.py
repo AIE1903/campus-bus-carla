@@ -388,9 +388,10 @@ def _spawn_vehicle(world: Any, blueprints: Any, blueprint_id: Optional[str]) -> 
 def _save_pngs(png_dir: Path, reports: Dict[str, _Recorder]) -> Tuple[List[str], List[str]]:
     """保存每路首帧 PNG。返回 (已写路径, 警告)。"""
     try:
-        import cv2  # 延迟 import：--help 和纯检查不需要 OpenCV
+        from PIL import Image  # 延迟 import：--help 和纯检查不需要 Pillow
+        image_cls = Image
     except ImportError:
-        return [], ["未安装 OpenCV，跳过 PNG 输出"]
+        image_cls = None
     png_dir.mkdir(parents=True, exist_ok=True)
     saved: List[str] = []
     warnings: List[str] = []
@@ -399,10 +400,10 @@ def _save_pngs(png_dir: Path, reports: Dict[str, _Recorder]) -> Tuple[List[str],
             warnings.append("%s 没有可保存的图像" % camera_id)
             continue
         path = png_dir / ("%s.png" % camera_id)
-        # 内部是 RGB，OpenCV 按 BGR 写盘
-        if not cv2.imwrite(str(path), np.asarray(rec.first_image)[:, :, ::-1]):
-            warnings.append("写入失败: %s" % path)
-            continue
+        if image_cls is None:
+            warnings.append("未安装 Pillow，跳过 PNG 输出")
+            break
+        image_cls.fromarray(np.asarray(rec.first_image)).save(str(path))
         saved.append(str(path))
     return saved, warnings
 
