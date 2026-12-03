@@ -1,6 +1,19 @@
 import bpy
-SRC='/home/april/repo/wiki/tmp/aie1903-2026-12/campus-bus-code/assets/vehicles/CampusBus_AIE1903/CampusBus_AIE1903.fbx'
-OUT='/tmp/CampusBus_AIE1903_cm2.fbx'
+import os
+import sys
+
+# 路径相对仓库根解析：tools/blender/ -> ../../assets/...
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.abspath(os.path.join(HERE, '..', '..'))
+argv = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
+SRC = argv[0] if len(argv) > 0 else os.path.join(
+    REPO, 'assets', 'vehicles', 'CampusBus_AIE1903', 'CampusBus_AIE1903.fbx')
+OUT = argv[1] if len(argv) > 1 else '/tmp/CampusBus_AIE1903_cm2.fbx'
+
+if not os.path.exists(SRC):
+    raise SystemExit('源 FBX 不存在: %s' % SRC)
+print('SRC', SRC, flush=True)
+print('OUT', OUT, flush=True)
 bpy.ops.wm.read_factory_settings(use_empty=True)
 bpy.ops.import_scene.fbx(filepath=SRC)
 bpy.ops.object.select_all(action='SELECT')
