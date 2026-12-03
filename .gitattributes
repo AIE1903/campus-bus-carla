@@ -1,0 +1,39 @@
+# 行尾与二进制约定。
+#
+# 目的：本仓库在 Windows 上检出、在 Linux 上跑测试，原先靠各自的
+# core.autocrlf 决定行尾，结果工作区里反复出现「内容没变但显示已修改」的
+# 幻影 diff（例如 docs/bev-contract.md）。这里把规则写进仓库，
+# 让结果与每台机器的 git 配置无关。
+#
+# 文本文件：仓库内按 LF 存储，检出一律 LF（团队统一用 VSCode/Cursor 与 pytest，
+# 不存在必须在 Windows 上用 CRLF 的构建步骤）。
+* text=auto eol=lf
+
+*.py     text eol=lf
+*.md     text eol=lf
+*.json   text eol=lf
+*.txt    text eol=lf
+*.yml    text eol=lf
+*.yaml   text eol=lf
+*.toml   text eol=lf
+*.cfg    text eol=lf
+*.ini    text eol=lf
+*.sh     text eol=lf
+*.ps1    text eol=lf
+*.xodr   text eol=lf
+*.fbs    text eol=lf
+*.csv    text eol=lf
+
+# 二进制：禁止行尾转换与文本合并。
+*.fbx    binary
+*.uasset binary
+*.umap   binary
+*.png    binary
+*.jpg    binary
+*.jpeg   binary
+*.mp4    binary
+*.gif    binary
+*.webp   binary
+*.zip    binary
+*.7z     binary
+*.pdf    binary
