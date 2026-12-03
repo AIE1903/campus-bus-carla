@@ -156,6 +156,8 @@ python scripts/run_mission.py --scenario mission_free_100 `
   `mission_supervisor`。暂停／中止使旧在飞结果失效，**包括已经完成但尚未采用的结果**；
   恢复后首个可前进推理必须来自恢复后的新观测。READY/BLOCKED/STOPPING 保留执行器反馈，
   但覆盖期间的推理记 `action_will_apply=false`，不计入实际采用的 `vla_calls`。
+  若同一结果**既已超时又被覆盖丢弃**，事件记 `discarded_supervisor`、**不计入 `late_results_discarded`**：
+  两者都不执行，差别只在计数归属；超时本身仍按实际完成时刻裁决（见 `docs/decision-foundation.md` §4）。
 - 规划超时后的 worker 仍可能未结束；summary 的 `plan_worker` 记录
   `timed_out/done/late_recorded/left_running/late_grace_s`。失败 STOP 保持后，运行器按
   `--plan-late-grace-s`（暂定默认 1 秒）做**有界收尾**，只等待并记录 `plan_late_discarded`，
