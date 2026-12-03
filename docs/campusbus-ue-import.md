@@ -46,3 +46,13 @@ UE 的 Skeleton `Sockets` 属性在 4.26 Python API 中是 protected，无法通
   `Wheel_Front_Left/Right`、`Wheel_Rear_Left/Right`；
 - 轮半径属性在 VehicleWheel CDO 上不是可写 Python 属性，未改（仍为 Audi 默认半径）；
 - 未做物理/驾驶测试。
+
+## 物理碰撞修复（针对组员反馈）
+
+`BP_CampusBus` 复制自 `BP_AudiA2` 后，继承的 `VehicleBounds` BoxComponent 仍是 Audi 尺寸：
+
+- 旧：extent `185.9 × 83.8 × 76.8 cm`，中心 `z=78 cm`
+- 新：extent `600.0 × 157.4 × 179.4 cm`，中心 `z=179.4 cm`
+
+这与组员报告中“继承的 CustomCollision 仍引用模板几何”一致；该碰撞包围盒会导致 12m 校巴在默认出生检查时被拒绝，或在落地时产生异常穿透修正。  
+未完成 cooked 后 spawn 验证。
