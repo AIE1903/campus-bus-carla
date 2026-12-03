@@ -56,3 +56,17 @@ UE 的 Skeleton `Sockets` 属性在 4.26 Python API 中是 protected，无法通
 
 这与组员报告中“继承的 CustomCollision 仍引用模板几何”一致；该碰撞包围盒会导致 12m 校巴在默认出生检查时被拒绝，或在落地时产生异常穿透修正。  
 未完成 cooked 后 spawn 验证。
+
+## VehicleFactory 注册
+
+已把校巴加入 `VehicleFactory` 的 `vehicles` 数组：
+
+- make: `AIE1903`
+- model: `CampusBus`
+- class: `/Game/Carla/Blueprints/Vehicles/CampusBus/BP_CampusBus.BP_CampusBus_C`
+- wheels: 4
+- base_type: `Bus`
+
+对应 ID：`vehicle.aie1903.campusbus`。
+
+注意：仅在编辑器/CDO 中注册；要在打包版生效还需要重新 cook/打包 `VehicleFactory`。
