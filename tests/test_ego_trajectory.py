@@ -368,3 +368,20 @@ def test_follower_metadata_is_traceable() -> None:
     assert action.meta["distance_to_end_m"] == pytest.approx(39.0)
     assert generator.describe()["config_version"] == "route-traj-test"
     assert follower.describe()["config_version"] == "follow-test"
+
+def test_follower_does_not_stop_a_lookahead_early_at_the_end() -> None:
+    """终点附近：速度目标必须看近端预览点，不能因为前视到 v=0 就提前停死。"""
+    # 40 m 的停车剖面：v = min(8, sqrt(2*2*(40-s)))。
+    points = []
+    for s_m in range(0, 41):
+        v = min(8.0, math.sqrt(2.0 * 2.0 * max(0.0, 40.0 - s_m)))
+        points.append(TrajectoryPoint(float(s_m), float(s_m), 0.0, 0.0, v))
+    trajectory = EgoTrajectory(points=tuple(points))
+
+    follower = PurePursuitFollower(lookahead_m=8.0, speed_preview_m=2.0)
+    # 距终点 7 m、速度为 0：旧实现会看 8 m 外（终点，v=0）→ 满刹；现在应继续给油。
+    action = follower.compute(trajectory, _Ego(33.0, 0.0, speed=0.0))
+    assert action.brake == 0.0
+    assert action.throttle > 0.0
+    assert action.meta["speed_target_s_m"] == pytest.approx(35.0)
+    assert action.meta["target_s_m"] == pytest.approx(40.0)
