@@ -29,6 +29,8 @@ DEFAULT_TARGETS = [
     "docs/DEPLOY.md",
     "docs/campus-import-report.md",
     "docs/vla-contract.md",
+    "docs/decision-foundation.md",
+    "docs/bev-contract.md",
     "maps/README.md",
 ]
 

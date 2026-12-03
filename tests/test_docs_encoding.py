@@ -23,6 +23,8 @@ DOCS = [
     ROOT / "docs" / "DEPLOY.md",
     ROOT / "docs" / "campus-import-report.md",
     ROOT / "docs" / "vla-contract.md",
+    ROOT / "docs" / "decision-foundation.md",
+    ROOT / "docs" / "bev-contract.md",
     ROOT / "maps" / "README.md",
 ]
 
