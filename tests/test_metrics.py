@@ -147,6 +147,85 @@ def test_empty_records_raise():
         compute_metrics([])
 
 
+def test_unknown_protection_policy_raises():
+    with pytest.raises(ValueError):
+        compute_metrics(_records(), protection_policy="weighted")
+
+
+# ---------------------------------------------------------------- 保护介入口径
+
+def _with_sources(records, sources):
+    for record, source in zip(records, sources):
+        if source is not None:
+            record["action_source"] = source
+    return records
+
+
+def test_protection_stop_is_excluded_and_reported_separately():
+    """watchdog 刹停不是「感知误停」，默认口径下剔除并单列。"""
+    sequence = [
+        (0.0, "CRUISE", None),
+        (0.1, "STOP", None),
+        (0.2, "STOP", None),
+        (0.3, "CRUISE", None),
+    ]
+    records = _with_sources(
+        [_rec(*row) for row in sequence],
+        [None, "watchdog", "watchdog", None],
+    )
+    excluded = compute_metrics(records)
+    assert excluded["protection_policy"] == "exclude"
+    assert excluded["protection_stop_count"] == 1
+    assert excluded["protection_frame_count"] == 2
+    assert excluded["protection_frame_ratio"] == pytest.approx(0.5)
+    assert excluded["protection_action_sources"] == {"watchdog": 2}
+    assert excluded["false_stop_count"] == 0          # 不再算感知误停
+    assert excluded["stop_episode_count"] == 1        # 原始停车段仍如实保留
+
+    counted = compute_metrics(records, protection_policy="count")
+    assert counted["false_stop_count"] == 1           # 旧口径：当成普通停车
+    assert counted["protection_stop_count"] == 1      # 仍然单列
+
+
+def test_protection_brake_does_not_define_brake_latency():
+    """保护层先踩的刹车不能算成「感知反应快」。"""
+    sequence = [
+        (0.0, "CRUISE", None),
+        (0.1, "STOP", None),        # watchdog
+        (0.2, "CRUISE", None),
+        (0.3, "CRUISE", 14.0),      # 危险起点
+        (0.4, "BRAKE", 12.0),       # 真实制动
+    ]
+    records = _with_sources(
+        [_rec(*row) for row in sequence],
+        [None, "watchdog", None, None, None],
+    )
+    excluded = compute_metrics(records)
+    assert excluded["brake_latency_ms"] == pytest.approx(100.0)
+    counted = compute_metrics(records, protection_policy="count")
+    assert counted["brake_latency_ms"] is None        # 保护制动早于危险起点，算不出延迟
+
+
+def test_unconfirmed_stop_frames_are_counted():
+    """单帧闪现授权的满刹帧数要能被评估层看到。"""
+    records = [
+        _rec(0.0, "STOP", 3.0),
+        _rec(0.1, "STOP", 3.0),
+    ]
+    records[0]["selected_track_established"] = False
+    records[1]["selected_track_established"] = True
+    assert compute_metrics(records)["unconfirmed_stop_frames"] == 1
+
+
+def test_observation_age_is_reported():
+    records = _records()
+    records[0]["observation_age_ms"] = 40.0
+    records[1]["observation_age_ms"] = 120.0
+    m = compute_metrics(records)
+    assert m["observation_age_ms_max"] == 120.0
+    assert m["observation_age_ms_mean"] == pytest.approx(80.0)
+
+
 # ---------------------------------------------------------------- 期望校验
 
 def test_expectations_pass_for_bundled_scenario():
