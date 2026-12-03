@@ -151,6 +151,24 @@ class AgentLoop:
         if method is not None:
             method(event_type, **fields)
 
+    def _timeout_action(self, handle: _InferenceHandle) -> tuple[Action, dict]:
+        if not handle.timed_out:
+            handle.timed_out = True
+            self._record_event(
+                "inference_timeout",
+                timestamp=self.env.world_time,
+                inference_id=handle.inference_id,
+                observation_id=handle.observation_id,
+                timeout_s=self.max_inference_s,
+            )
+        return self._stop(), {
+            "inference_id": handle.inference_id,
+            "observation_id": handle.observation_id,
+            "observation_timestamp": handle.observation.timestamp,
+            "action_source": "watchdog",
+            "watchdog_reason": "inference_timeout",
+        }
+
     def _submit(self, pool: ThreadPoolExecutor, result: Any) -> tuple[Future, _InferenceHandle]:
         self._inference_seq += 1
         inference_id = f"inf-{self._inference_seq:06d}"
@@ -242,27 +260,15 @@ class AgentLoop:
                         action_source=override.action_source,
                         reason=override.reason,
                     )
-                if (future is not None and handle is not None and not future.done()
-                        and not handle.timed_out
-                        and time.monotonic() - handle.submitted_monotonic > self.max_inference_s):
-                    handle.timed_out = True
-                    timeouts += 1
-                    self._record_event(
-                        "inference_timeout",
-                        timestamp=self.env.world_time,
-                        inference_id=handle.inference_id,
-                        observation_id=handle.observation_id,
-                        timeout_s=self.max_inference_s,
-                    )
-                if handle is not None and handle.timed_out:
-                    action = self._stop()
-                    action_context = {
-                        "inference_id": handle.inference_id,
-                        "observation_id": handle.observation_id,
-                        "observation_timestamp": handle.observation.timestamp,
-                        "action_source": "watchdog",
-                        "watchdog_reason": "inference_timeout",
-                    }
+                # 时限按「实际完成时刻」裁决：tick 之间刚好返回的结果也算迟到（#2 的 85284c9）。
+                if future is not None and handle is not None:
+                    checked_at = time.monotonic()
+                    if future.done():
+                        checked_at = future.result().ended_monotonic
+                    if (handle.timed_out
+                            or checked_at - handle.submitted_monotonic > self.max_inference_s):
+                        timeouts += int(not handle.timed_out)
+                        action, action_context = self._timeout_action(handle)
 
                 observation_timestamp = action_context.get("observation_timestamp")
                 if (action_context.get("action_source") == "inference"
@@ -357,7 +363,14 @@ class AgentLoop:
                             action_source=reason_source,
                             reason=reason,
                         )
-                    elif handle.timed_out:
+                    elif (handle.timed_out
+                            or outcome.ended_monotonic - handle.submitted_monotonic
+                            > self.max_inference_s):
+                        # 推理可能在本次 tick 中跨过时限并返回，按实际完成时刻裁决。
+                        # 与 supervisor 判别重叠时以 supervisor 为先（都丢弃，安全等价），
+                        # 因此这类结果记 discarded_supervisor、不计入 late_results_discarded。
+                        timeouts += int(not handle.timed_out)
+                        action, action_context = self._timeout_action(handle)
                         late += 1
                         self._record_inference_result(
                             handle, outcome, "discarded_late", observation_age_s, False

@@ -17,6 +17,7 @@ class InferenceResult:
     error: Optional[str]
     started_at_wall: float
     ended_at_wall: float
+    ended_monotonic: float
     duration_ms: float
 
 
@@ -54,6 +55,7 @@ def infer_action(adapter: Any, obs: Observation) -> InferenceResult:
     except Exception as exc:  # noqa: BLE001 - 模型异常必须转成安全动作
         error = f"{type(exc).__name__}: {exc}"
         action = Action(brake=1.0, intent="STOP", meta={"runtime_error": error})
+    ended_monotonic = time.monotonic()
     ended_wall = time.time()
     return InferenceResult(
         action=action,
@@ -61,5 +63,6 @@ def infer_action(adapter: Any, obs: Observation) -> InferenceResult:
         error=error,
         started_at_wall=started_wall,
         ended_at_wall=ended_wall,
+        ended_monotonic=ended_monotonic,
         duration_ms=(time.perf_counter() - started) * 1000.0,
     )

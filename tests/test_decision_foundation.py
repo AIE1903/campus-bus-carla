@@ -6,10 +6,12 @@ import math
 import sys
 import threading
 import time
+from concurrent.futures import Future
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -171,6 +173,54 @@ def test_timeout_brakes_and_never_applies_late_action() -> None:
         for _, action, decision in recorder.frames
     )
     assert any(record["event"] == "discarded_late" for record in recorder.inferences)
+
+
+@pytest.mark.parametrize("completed_at", [0.05, 0.10, 0.20])
+def test_inference_deadline_when_result_finishes_during_tick(monkeypatch, completed_at):
+    clock = 0.0
+    pending = []
+
+    class ManualExecutor:
+        def __init__(self, max_workers):
+            pass
+
+        def submit(self, fn, observation):
+            future = Future()
+            pending.append((future, fn, observation))
+            return future
+
+        def shutdown(self, *, wait, cancel_futures):
+            pass
+
+    class DeadlineEnv(FakeEnv):
+        def tick(self, action):
+            nonlocal clock
+            result = super().tick(action)
+            if len(self.applied) == 2:
+                future, infer, observation = pending[0]
+                clock = completed_at
+                future.set_result(infer(observation))
+                clock = 0.25
+            return result
+
+    monkeypatch.setattr("campus_vla.agent.loop.ThreadPoolExecutor", ManualExecutor)
+    monkeypatch.setattr("campus_vla.agent.loop.time.monotonic", lambda: clock)
+    env = DeadlineEnv()
+    recorder = ListRecorder()
+    stats = AgentLoop(
+        env, ImmediateAdapter(throttle=0.95), recorder=recorder, max_inference_s=0.10,
+    ).run(0.15)
+
+    late = completed_at > 0.10
+    first_inference = recorder.inferences[0]
+    assert first_inference["event"] == ("discarded_late" if late else "completed")
+    assert first_inference["action_will_apply"] is not late
+    assert stats["inference_timeouts"] == int(late)
+    assert stats["late_results_discarded"] == int(late)
+    assert env.applied[-1].throttle == (0.0 if late else 0.95)
+    assert env.applied[-1].brake == (1.0 if late else 0.0)
+    timeouts = [event for event, _ in recorder.events if event == "inference_timeout"]
+    assert len(timeouts) == int(late)
 
 
 def test_stale_observation_is_rejected() -> None:

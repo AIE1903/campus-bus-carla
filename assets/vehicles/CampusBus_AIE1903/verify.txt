@@ -1,0 +1,32 @@
+CampusBus_AIE1903 — FBX re-import verification
+source: CampusBus_AIE1903.fbx (binary, skinned)
+target: 12.0 m length, CARLA four-wheel skeleton
+
+[PASS] one mesh
+[PASS] one armature
+[PASS] length 12m            12.0000
+[PASS] width bbox            3.1477
+[PASS] height bbox           3.5875
+[PASS] bone Vehicle_Base
+[PASS] bone Wheel_Front_Left
+[PASS] bone Wheel_Front_Right
+[PASS] bone Wheel_Rear_Left
+[PASS] bone Wheel_Rear_Right
+[PASS] parent Wheel_Front_Left   Vehicle_Base
+[PASS] parent Wheel_Front_Right  Vehicle_Base
+[PASS] parent Wheel_Rear_Left    Vehicle_Base
+[PASS] parent Wheel_Rear_Right   Vehicle_Base
+[PASS] all vertices weighted     0 unweighted
+[PASS] group Vehicle_Base        81020
+[PASS] group Wheel_Rear_Left     6209
+[PASS] group Wheel_Rear_Right    6209
+[PASS] group Wheel_Front_Left    4353
+[PASS] group Wheel_Front_Right   4353
+[PASS] wheel bone moves wheel verts  0.4463 m
+[PASS] wheel bone leaves body        0.00000000 m
+
+RESULT: ALL PASSED
+
+dims: (12.0, 3.1477, 3.5875)
+bones: ['Vehicle_Base','Wheel_Rear_Left','Wheel_Rear_Right','Wheel_Front_Left','Wheel_Front_Right']
+wheel centres (m): front x=+2.851, rear x=-2.422; y=+-1.292 (front), +-1.110 (rear); z=0.544
