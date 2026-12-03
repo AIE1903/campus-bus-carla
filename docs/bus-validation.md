@@ -115,6 +115,28 @@ front 相机画面为正常路面俯视（不是天空/雾），说明相机位�
 
 ---
 
+## 4.5 材质与外观
+
+首次发布（v1.1）时网格的 39 个材质槽**全是空的**——最后一次重导为了速度关掉了
+`import_materials`，发出去的是没有材质的灰模。这是组员 review 第一条（缺材质依赖）指出的问题，
+只是当时没有被验证覆盖：之前的验证只看「能不能开」，没有一帧画面里有车身。
+
+重新导入时开启 `import_materials=True` / `import_textures=True` 后：
+
+```text
+SLOTS        39
+EMPTY_SLOTS  0
+Content/CampusBus 资产总数  42（网格 + 39 材质 + Skeleton + PhysicsAsset）
+```
+
+车身外观实拍（相机挂在车侧 38 m、高 22 m）：
+
+![校巴外观](images/bus_appearance.jpg)
+
+图中车身有紫色涂装，不是默认灰材质。
+
+---
+
 ## 5. 复现步骤
 
 ```powershell
