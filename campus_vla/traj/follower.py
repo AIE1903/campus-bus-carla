@@ -1,4 +1,4 @@
-"""``PurePursuitFollower``：把 ``EgoTrajectory`` 变成 ``Action``。
+﻿"""``PurePursuitFollower``：把 ``EgoTrajectory`` 变成 ``Action``。
 
 为什么是纯追踪
 --------------
@@ -49,6 +49,8 @@ class PurePursuitFollower:
         speed_gain: 速度误差到油门的比例系数。
         brake_gain: 速度误差（超速）到刹车的比例系数。
         stop_speed_mps: 目标速度低于它即按停车处理。
+        speed_preview_m: 取目标速度用的近端预览距离。转向仍用前视距离，
+            但速度必须看更近的点，否则终点附近会因为"前视到 v=0"提前停车。
     """
 
     name = "pure_pursuit"
@@ -64,12 +66,14 @@ class PurePursuitFollower:
         speed_gain: float = 0.8,
         brake_gain: float = 1.2,
         stop_speed_mps: float = 0.2,
+        speed_preview_m: float = 2.0,
         config_version: str = "pure-pursuit-v1",
     ) -> None:
         for name, value in (
             ("lookahead_m", lookahead_m),
             ("wheelbase_m", wheelbase_m),
             ("max_steer_rad", max_steer_rad),
+            ("speed_preview_m", speed_preview_m),
         ):
             if not math.isfinite(float(value)) or float(value) <= 0.0:
                 raise ValueError("%s 必须为正数，得到 %r" % (name, value))
@@ -86,6 +90,7 @@ class PurePursuitFollower:
         self.speed_gain = float(speed_gain)
         self.brake_gain = float(brake_gain)
         self.stop_speed_mps = float(stop_speed_mps)
+        self.speed_preview_m = float(speed_preview_m)
         self.config_version = str(config_version)
 
     def describe(self) -> Dict[str, Any]:
@@ -100,6 +105,7 @@ class PurePursuitFollower:
             "speed_gain": self.speed_gain,
             "brake_gain": self.brake_gain,
             "stop_speed_mps": self.stop_speed_mps,
+            "speed_preview_m": self.speed_preview_m,
             "config_version": self.config_version,
         }
 
@@ -128,6 +134,10 @@ class PurePursuitFollower:
         lookahead = self.effective_lookahead(speed)
         s_target = min(s_ego + lookahead, trajectory.length_m)
         target = trajectory.at(s_target)
+        # 转向用前视点，**速度目标用更近的预览点**：直接取前视点的速度会在
+        # 终点附近提前看到 v=0（前视 8 m 就停 8 m），表现为"离站还有一段就停死"。
+        s_speed_target = min(s_ego + self.speed_preview_m, trajectory.length_m)
+        speed_target_point = trajectory.at(s_speed_target)
 
         theta = math.radians(yaw_deg)
         cos_theta, sin_theta = math.cos(theta), math.sin(theta)
@@ -144,7 +154,7 @@ class PurePursuitFollower:
         steer_rad = math.atan2(2.0 * self.wheelbase_m * math.sin(alpha), max(distance, 1e-9))
         steer = max(-1.0, min(1.0, steer_rad / self.max_steer_rad))
 
-        target_speed = float(target.v_mps)
+        target_speed = float(speed_target_point.v_mps)
         throttle, brake, intent = self._longitudinal(speed, target_speed)
 
         return Action(
@@ -160,6 +170,7 @@ class PurePursuitFollower:
                 "lateral_m": lateral,
                 "lookahead_m": lookahead,
                 "target_s_m": target.s_m,
+                "speed_target_s_m": speed_target_point.s_m,
                 "target_speed_mps": target_speed,
                 "current_speed_mps": speed,
                 "heading_error_deg": math.degrees(alpha),
