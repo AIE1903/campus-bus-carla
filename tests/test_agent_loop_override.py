@@ -238,3 +238,73 @@ def test_override_callback_error_fails_safe() -> None:
     assert all(action.brake == 1.0 for action in env.applied)
     assert any(event == "control_override_error" for event, _ in recorder.events)
     assert stats["vla_calls"] == 0
+
+
+def test_late_result_overlapped_with_override_counts_as_supervisor_discard() -> None:
+    """既迟到又被 supervisor 丢弃：记 discarded_supervisor，不计 late_results_discarded。
+
+    这是合并 main 的 watchdog 迟到裁决（85284c9）时定下的口径：两条不变量都成立
+    （结果一定不执行），只看计数归给谁。超时仍按实际完成时刻裁决，所以
+    `inference_timeouts` 会记一次，而 `late_results_discarded` 不记。
+    """
+    env = FakeEnv()
+    recorder = ListRecorder()
+    state = {"paused": False}
+
+    class SlowAdapter:
+        name = "slow_for_overlap"
+
+        def reset(self, instruction: str) -> None:
+            pass
+
+        def act(self, obs) -> Action:
+            # 远大于 max_inference_s，保证这次推理一定迟到。
+            time.sleep(0.10)
+            return Action(throttle=0.5, intent="CRUISE")
+
+    def override():
+        if not state["paused"]:
+            return None
+        return ControlOverride(
+            action=Action(brake=1.0, intent="STOP"),
+            action_source="mission_supervisor",
+            reason="mission_paused",
+            discard_inference=True,
+        )
+
+    def on_tick(sim_time: float) -> None:
+        # 第一帧提交之后再进入暂停，既让推理在飞，又让结果只能被丢弃。
+        if sim_time >= 0.10:
+            state["paused"] = True
+        time.sleep(0.02)
+
+    stats = AgentLoop(
+        env,
+        SlowAdapter(),
+        recorder=recorder,
+        max_inference_s=0.01,
+        control_override=override,
+        on_tick=on_tick,
+    ).run(0.8)
+
+    assert len(recorder.inputs) == 1, "暂停后不应再提交新推理"
+    assert stats["inference_completed"] == 1
+    assert stats["supervisor_discards"] == 1
+    assert stats["inference_timeouts"] == 1
+    assert stats["late_results_discarded"] == 0
+
+    events = [event for event, _ in recorder.events]
+    assert "inference_timeout" in events
+    assert "supervisor_inference_discarded" in events
+    assert "late_inference_discarded" not in events
+    assert recorder.inferences[0]["event"] == "discarded_supervisor"
+
+    # 未采用的迟到结果不能授权行驶。
+    assert all(
+        not (
+            decision.get("action_source") == "inference"
+            and decision.get("inference_id") == "inf-000001"
+        )
+        for _, _, decision in recorder.frames
+    )
+    assert env.applied[-1].brake == 1.0
