@@ -6,7 +6,7 @@
 
 | 项 | 值 |
 |---|---|
-| UE 资产 | `Unreal/CarlaUE4/Content/CampusBus/CampusBus_AIE1903.uasset` |
+| UE 资产 | 不进 git，见 [`assets/manifest.json`](../assets/manifest.json)（方案 B） |
 | 大小 | 26,255,869 B |
 | 网格 | 102,144 顶点 / 144,839 三角面 / 39 材质 |
 | 骨骼 | `Vehicle_Base` + `Wheel_Front_Left/Right`、`Wheel_Rear_Left/Right` |
@@ -34,7 +34,7 @@ UE 的 Skeleton `Sockets` 属性在 4.26 Python API 中是 protected，无法通
 
 ## 车辆蓝图
 
-- `Unreal/CarlaUE4/Content/Carla/Blueprints/Vehicles/CampusBus/BP_CampusBus.uasset`
+- 蓝图随 release 包分发（`assets/manifest.json` 列了全部文件与 hash）
 - 由 `BP_AudiA2` 复制，`VehicleMesh` 已指向校巴 SkeletalMesh；
 - 四个轮子已改为独立蓝图，参数按 12 m 校巴实测重设（见「车轮」节）；
 - 已在实际 CARLA 中生成并行驶。

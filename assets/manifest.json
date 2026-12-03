@@ -1,0 +1,514 @@
+{
+  "bundle": "CampusBus_CARLA_0.9.16_Windows.zip",
+  "release": "v1.1.1-campusbus-windows",
+  "release_url": "https://github.com/AIE1903/campus-bus-carla/releases/tag/v1.1.1-campusbus-windows",
+  "download_url": "https://github.com/AIE1903/campus-bus-carla/releases/download/v1.1.1-campusbus-windows/CampusBus_CARLA_0.9.16_Windows.zip",
+  "sha256": "7bcc22117dd2f8eda658bbe9d7593864fb2a79321d305502ef24841f712b4dfa",
+  "size": 8837575,
+  "target": "CARLA 0.9.16 (Windows packaged build)",
+  "installer": "Install-CampusBus.ps1",
+  "note": "资产不进 git（方案 B）。本清单是唯一来源；安装见 release/README.md。",
+  "file_count": 100,
+  "files": [
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-001.uasset",
+      "size": 1464,
+      "sha256": "6f46d98cfd9d6a93c5acafdc3419071c515571e93584fde1ff4ed179121985f6"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-001.uexp",
+      "size": 280359,
+      "sha256": "6da0e8a44586770b338762efd47587c73ec2ec3a588e17acb715a7291415aca8"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-003.uasset",
+      "size": 1464,
+      "sha256": "6b86b71f7bec1c27739943a9f586e663fca31518ed602b9e793497fa5f6499e0"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-003.uexp",
+      "size": 280359,
+      "sha256": "e63d4f1b2bc90f70823c3db8422d0d6d9c2deedb32372df87402012cd130a1d9"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-004.uasset",
+      "size": 1464,
+      "sha256": "c19eb665cbd701a2d8b31971ca45dccb48167986e08ba89257f42ce0e37b2df6"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-004.uexp",
+      "size": 280359,
+      "sha256": "9b2e4c18a33d49141d36033be2497bff01c335d67cd6c50a23705942ecf72945"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-005.uasset",
+      "size": 1464,
+      "sha256": "827f0373951cda6920a9ba43da36a73636390d7c2a3b4244ea5e5dbb8ad04abc"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-005.uexp",
+      "size": 280359,
+      "sha256": "a408dae954d4fcdbdd4dba0246f3d9a6ecdf8d726a283bb2a5db6990641cfcc1"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-006.uasset",
+      "size": 1464,
+      "sha256": "5507724643dcd0a27ada4f5d45a6c419c4e3a9160db2781fb083b9f598cfbf5a"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-006.uexp",
+      "size": 280359,
+      "sha256": "42b208178fad02a725605eb8078080473eeb5b332cd8a64afe776c08c35f7d6d"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-008.uasset",
+      "size": 1464,
+      "sha256": "9a96201c1656b86507f279e9139ae468990d77d5003084b8e67f30b8037136c6"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-008.uexp",
+      "size": 280359,
+      "sha256": "4cf09084b02122e2ff4eead234e10e46561870c597e061174a201fce03ebab1f"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-009.uasset",
+      "size": 1464,
+      "sha256": "caf43cc238706d9fb9384e79ba35408a34953f2ebb7e5b5f95e8615673b54ba7"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-009.uexp",
+      "size": 280359,
+      "sha256": "7acc30e69d166e4bb5b24d0ba55bd501c416ff9d8a15e1db5995450b8c7ea8fb"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-011.uasset",
+      "size": 1464,
+      "sha256": "136b907047d92e49ccb62dd6bc813999e5f92d1fdac3a75c0409716307ea12c8"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-011.uexp",
+      "size": 280359,
+      "sha256": "5cd166573dd6d95d84397fdb7eed0104dc9d01611d6883b985558a62343caa28"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-012.uasset",
+      "size": 1464,
+      "sha256": "d8fca931e47e5f76fd441e3af43331d54ee7da367c827125ab72f61847d6ca14"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-012.uexp",
+      "size": 280359,
+      "sha256": "c9e42e200fe1fb3d7fd15a631c394536fbf178a8637ee5be33f8d74969d9e06a"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-013.uasset",
+      "size": 1464,
+      "sha256": "0df73a0869e5a8d6358f3f8b5c107a55d7924bf13585f0ee33e1e5220ca236c0"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-013.uexp",
+      "size": 280359,
+      "sha256": "807fa2d8593047ebc304db94b18b066e96af5a0c0d06db26e5e921e09c6c0bff"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-014.uasset",
+      "size": 1464,
+      "sha256": "21480a8358c5f03cb0b3a1377855dd78d5b1f0d71cf63b94d8486eb1096ec660"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-014.uexp",
+      "size": 280359,
+      "sha256": "f58ef6b078300288208cabec74cbb5f5e446a721518c2c850e80549a2c250d8c"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-015.uasset",
+      "size": 1464,
+      "sha256": "bd490aeda4ec5604cc11e5892c134925edfd7f9fddd176fc9c9ec95ca7d0e0b2"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-015.uexp",
+      "size": 280359,
+      "sha256": "1bb1d87922a2064ff74696716e3e31109bf37b9d415ee307e4aaf9db358cfd6d"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-016.uasset",
+      "size": 1464,
+      "sha256": "9ebe0d79d37257c1836322c864cfc6a6367646e1c6a3f3b4fa67e81a13ecf7be"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-016.uexp",
+      "size": 280359,
+      "sha256": "70a2235f745856390a2a4b05c88b6cd97ad647b11876ff621f461515ba75c802"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-017.uasset",
+      "size": 1464,
+      "sha256": "0d598500b569f42c9af217f93908a534e55fbc32703c8332f6cd1e26639a609f"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-017.uexp",
+      "size": 280359,
+      "sha256": "87b14b4b752efebaa8b3e6a96f6b313a58bd8b4e754f982c2a3c661e6e18b96a"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-018.uasset",
+      "size": 1464,
+      "sha256": "1b63f0554a2558beec22545263c08549346d915a8c53571a7e354094a20ac35a"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-018.uexp",
+      "size": 280359,
+      "sha256": "225ae0016a67d6b58d9d725ee9e16f0c23d0114511c0d948e948031b8aa7a6a5"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-019.uasset",
+      "size": 1464,
+      "sha256": "3c4c2d49d26dcd1607b9dba6f4e78f052cf61e6010f24940f2db5755822441d9"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-019.uexp",
+      "size": 280359,
+      "sha256": "6191d4ffd193439a4e7ebb3ab22bbd1654c28a974b6eec5dc7bd13188b63b830"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-020.uasset",
+      "size": 1464,
+      "sha256": "5e1e7c7d239de0396744ad2e85855a9f367efb7b5cae9bf7256fdc20be428ba7"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-020.uexp",
+      "size": 280359,
+      "sha256": "6a65b614018f23554626b525fca36db02a8a3b4d04d895f323f50f796c7ea189"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-021.uasset",
+      "size": 1464,
+      "sha256": "5523b3e99d4adf667667c3a1db2540e469574282d34fe997348fc417c37d2c8e"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-021.uexp",
+      "size": 280359,
+      "sha256": "0f03de3269e9a1ac0302657da66f15ff2f8605551012b42bf8aaf590d7a0579e"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-022.uasset",
+      "size": 1464,
+      "sha256": "4741dff5014988cfa75facbd9066c7b0e2cde62dbc5de0f7279dc3734a26f66f"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-022.uexp",
+      "size": 280359,
+      "sha256": "b04b1f14c4a2663d70c59d3ae427227c2141bc180ff2e6ed1de84e59e3a36fca"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-023.uasset",
+      "size": 1464,
+      "sha256": "b058198e31cdf5ab95fb9bf713c16300593032c16d80137b6ddd7692b5acc723"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-023.uexp",
+      "size": 280359,
+      "sha256": "92f0d06979463ea6368e6b3eeba4d6a9aa53e8f0ace07bed6a4404550a28ccd0"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-024.uasset",
+      "size": 1464,
+      "sha256": "5f7b9310678c73adde4f8fe77a4c37d6695894cb779f9fedf0867253772c09a3"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-024.uexp",
+      "size": 280359,
+      "sha256": "d2af90125174144bc8c650d8a01ba934241111138e1da4162ca80c09d0bbee4d"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-025.uasset",
+      "size": 1464,
+      "sha256": "835d2a535b3a3b36e9c14a41a6dda2badcfb9c621c84768d5dacbe914df0768a"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-025.uexp",
+      "size": 280359,
+      "sha256": "270735e5a072ad6aec30a451256a2a505c4960e63bc948a26371a9552a266fcb"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-026.uasset",
+      "size": 1464,
+      "sha256": "045ef3338df3212b016764c690f66096245e5c7c8da69027d9d408a2f5ec2e71"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-026.uexp",
+      "size": 280359,
+      "sha256": "6a1916d1eac49fdf75fabd762f134ccfbf171aea78c1a6905b82f333c3637d84"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-027.uasset",
+      "size": 1464,
+      "sha256": "b793879787bddf0bb29ee87ad81e1352c4bbaffc0387c374c5321f08dd987834"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-027.uexp",
+      "size": 280359,
+      "sha256": "6f252e1fa13573e34c5369f865b0cbe2cc7e70d6847efa18738ae7808994d63b"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-028.uasset",
+      "size": 1464,
+      "sha256": "d7e47ae7bcb8d8187d71f5649939c895b5d6ed00cddceb5fc74b39165428d132"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-028.uexp",
+      "size": 280359,
+      "sha256": "8ba8ee190c203c7b7d038bf036a2d71ca7c9fec678d12ea6daced84c1f079b20"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-029.uasset",
+      "size": 1464,
+      "sha256": "387254537fcb34361ade3aa39f61206302c49987dd26ef5199506eaab844c546"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-029.uexp",
+      "size": 280359,
+      "sha256": "d16ace7a8daca4a1bbb06a5e551140db4d3ddb1be5ca46b7c9e8af3b548da92a"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-030.uasset",
+      "size": 1464,
+      "sha256": "b05db7073fe2dacafd9c0f2408175b0a98502720817cd78829eb73600905d0b9"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-030.uexp",
+      "size": 280359,
+      "sha256": "237dfa206c8a7dfcdb189681ee7d69c5164a659122dfc28cd2876af8c4155817"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-032.uasset",
+      "size": 1464,
+      "sha256": "35f9e3e450a886d3fc8e9cb3d0b7a8ba17851fb07d18b069e09130fcd78bdf69"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-032.uexp",
+      "size": 280359,
+      "sha256": "30c90e91ecc582ffafcf395655b3756eb7fedc34397c8f41feffd2fa1a5007ce"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-033.uasset",
+      "size": 1464,
+      "sha256": "e47f839ed297c06bb86ae5a3cbe8fa3f6e5c563e5ee7c49e862144927bff48d0"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-033.uexp",
+      "size": 280359,
+      "sha256": "60621c00acf9c067455b085810a6f435ad4c514d2291da1ea9c3d86b3a8421cf"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-034.uasset",
+      "size": 1464,
+      "sha256": "3a11053c3912cfc450e0781c076fdb86930e6f6c4f53c43231b6ead8beb22056"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-034.uexp",
+      "size": 280359,
+      "sha256": "00b5103568de784b7e2432c335ba3d9d6ce4821034067d688e9f2ba8ab296683"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-035.uasset",
+      "size": 1464,
+      "sha256": "3a623215f67d66a016346c840764ed6289092acf115174d11b16e8c94eeae1f1"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-035.uexp",
+      "size": 280359,
+      "sha256": "e6c11aca8e1bc1e56824222816882e2cab94ef6bc287a4b91db86f5b0912c65a"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-036.uasset",
+      "size": 1464,
+      "sha256": "233adeaa1dbadba941e2024d956aa6fbdbbe1de7fc8b77382823c0bc1ba4383e"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-036.uexp",
+      "size": 280359,
+      "sha256": "742140d0e50b701c83e3a3e3d79b729bf42bb0e7f3e15dc1b3b5610fddd31f0c"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-037.uasset",
+      "size": 1464,
+      "sha256": "4f19aef3c576a14723f9e20b58ef2cbc64f12531235bdb3557403eeefdb8e3b1"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-037.uexp",
+      "size": 280359,
+      "sha256": "51ddf8f61453730cceca029d9c12495bf1bacd276915493ef379f477525d5426"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-038.uasset",
+      "size": 1464,
+      "sha256": "65e91b1bf1bf71371247ec6e0b979a64c09ce282a907fee78743c63f467dd9b9"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-038.uexp",
+      "size": 280359,
+      "sha256": "4ba6826fedebf9b0e5f6da8b4bbdb6c450dc11d204dfc7d700d818efd052fee0"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-041.uasset",
+      "size": 1464,
+      "sha256": "e7959e1315233f137f6ecc809a28c6cc39009dd95ffd7c60551f56fc7bcbecd3"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-041.uexp",
+      "size": 280359,
+      "sha256": "a6eaafa38c2b78b14b4a6808198fe5bc0092c518924b97eed4901685d2fbfa53"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-043.uasset",
+      "size": 1464,
+      "sha256": "a3210a8c23c524d27e96bd829ef34d3a31e3bdc8fae930a5e89fa06300ffa40b"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-043.uexp",
+      "size": 280359,
+      "sha256": "65acc8ab39c05e425ec21634ab6d572257a213f5eb87f6a2cb391b09328599fa"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-044.uasset",
+      "size": 1464,
+      "sha256": "4fdebc19733d144b479545b617c690aa01a3100f5c2e340814db94a4330d325a"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-044.uexp",
+      "size": 280359,
+      "sha256": "8ebf6ceb7898061983d1b33ee761316a7a33696d352e042e337f751579d999b3"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-046.uasset",
+      "size": 1464,
+      "sha256": "1ab8bf475c1353c50964708f5407b8391138946f847af707e4a12f8e1976cf4d"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-046.uexp",
+      "size": 280359,
+      "sha256": "128ca8b7cdf37ad4a2c11f9ea19e71c934b20e23588c8747ae2a86397f9810f6"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-047.uasset",
+      "size": 1464,
+      "sha256": "b27e64d95ee6a71ba2267b65b24eeb8394414c041b0d95ceaa33f19662bd3fc4"
+    },
+    {
+      "path": "Content/CampusBus/3d66-VRayMtl-16090619-047.uexp",
+      "size": 280359,
+      "sha256": "3cc3b20d0e3022d52cd8a51af3b15919b972f4acedad710ae84ca2c188c48b50"
+    },
+    {
+      "path": "Content/CampusBus/CampusBus_AIE1903.uasset",
+      "size": 9097,
+      "sha256": "31d4704e888158942ec9721662f793df4b32cf303e94e596e54072458a17f87b"
+    },
+    {
+      "path": "Content/CampusBus/CampusBus_AIE1903.uexp",
+      "size": 15687775,
+      "sha256": "9f31e32be9afc2b78449c856e343b8cf4b35efc973439532efab17c488273597"
+    },
+    {
+      "path": "Content/CampusBus/CampusBus_AIE1903_PhysicsAsset.uasset",
+      "size": 1574,
+      "sha256": "a6d2d3b7a901a28f6fb3ded7257e17f5e644749c2925cc29f439e27a546d8a5a"
+    },
+    {
+      "path": "Content/CampusBus/CampusBus_AIE1903_PhysicsAsset.uexp",
+      "size": 664,
+      "sha256": "4382d94a94b89c00a63f62e45993f5f5fc30806ead68a4587d51066acee06514"
+    },
+    {
+      "path": "Content/CampusBus/CampusBus_AIE1903_SM_MERGED_FbxScene_bus_C_0_Skeleton.uasset",
+      "size": 1132,
+      "sha256": "081a7318fcd7206acc57f53843289a3edfd0cfde82fe3f341df9508c7d42f35c"
+    },
+    {
+      "path": "Content/CampusBus/CampusBus_AIE1903_SM_MERGED_FbxScene_bus_C_0_Skeleton.uexp",
+      "size": 830,
+      "sha256": "8acf6c790cdb7fb32ac069c72415ab4efcc9411f49a9d8892ac0861291a82bde"
+    },
+    {
+      "path": "Content/Carla/",
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "Content/Carla/Blueprints/",
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "Content/Carla/Blueprints/Vehicles/CampusBus/BP_CampusBus.uasset",
+      "size": 8170,
+      "sha256": "ea5bcbeaaed828bdc6dd23fa12f729ab734fe751fb9d3cf73f9350dbc10aee86"
+    },
+    {
+      "path": "Content/Carla/Blueprints/Vehicles/CampusBus/BP_CampusBus.uexp",
+      "size": 6432,
+      "sha256": "8f4a3bde181e024e3e82bd8138dc67fc1849eb942044a10099a5362bb8868a80"
+    },
+    {
+      "path": "Content/Carla/Blueprints/Vehicles/CampusBus/BP_CampusBus_FLW.uasset",
+      "size": 1700,
+      "sha256": "78154df173e8b0d828015c058aa7a90a376542d241c506ee209bb37146c71b17"
+    },
+    {
+      "path": "Content/Carla/Blueprints/Vehicles/CampusBus/BP_CampusBus_FLW.uexp",
+      "size": 553,
+      "sha256": "13650172955528e9c4aa7a214f2d295ecbaf148507a98eb366594f50ecea93f5"
+    },
+    {
+      "path": "Content/Carla/Blueprints/Vehicles/CampusBus/BP_CampusBus_FRW.uasset",
+      "size": 1700,
+      "sha256": "07281589f654f6d56b90a06aa4937c685b54101abc17ea341f31910bd318d55a"
+    },
+    {
+      "path": "Content/Carla/Blueprints/Vehicles/CampusBus/BP_CampusBus_FRW.uexp",
+      "size": 553,
+      "sha256": "13650172955528e9c4aa7a214f2d295ecbaf148507a98eb366594f50ecea93f5"
+    },
+    {
+      "path": "Content/Carla/Blueprints/Vehicles/CampusBus/BP_CampusBus_RLW.uasset",
+      "size": 1650,
+      "sha256": "7ce8d47815567f4ec1235e21a9455759a88cb96a02885fe653e0a98a3ed02208"
+    },
+    {
+      "path": "Content/Carla/Blueprints/Vehicles/CampusBus/BP_CampusBus_RLW.uexp",
+      "size": 527,
+      "sha256": "d30048edf48a289d82e23a5d0c80bc947bf5f52c5b6865740852a52b45bbc869"
+    },
+    {
+      "path": "Content/Carla/Blueprints/Vehicles/CampusBus/BP_CampusBus_RRW.uasset",
+      "size": 1650,
+      "sha256": "43033d42464a150caf9b6c6d84e6c53019866ff62d9c4286c2b67d4673077a29"
+    },
+    {
+      "path": "Content/Carla/Blueprints/Vehicles/CampusBus/BP_CampusBus_RRW.uexp",
+      "size": 527,
+      "sha256": "d30048edf48a289d82e23a5d0c80bc947bf5f52c5b6865740852a52b45bbc869"
+    },
+    {
+      "path": "Content/Carla/Blueprints/Vehicles/VehicleFactory.uasset",
+      "size": 65551,
+      "sha256": "dff954efce0b882a012a363d633727b3497ecc57ad191ca0688d3a5df2a2a0c7"
+    },
+    {
+      "path": "Content/Carla/Blueprints/Vehicles/VehicleFactory.uexp",
+      "size": 24011,
+      "sha256": "6a7c3812315fc382041a32c6c1109414d85eb2f6238316d0ad96db75e2673281"
+    },
+    {
+      "path": "Install-CampusBus.ps1",
+      "size": 2948,
+      "sha256": "7c92db34b5ddf38dff97da488676a71f00d759a4eebc8f2b83f37a2f1fd31a2c"
+    },
+    {
+      "path": "README.md",
+      "size": 3555,
+      "sha256": "8de38b595a2415eb4e946b5f2acd062cc2f45d45c4cad92430abd1ee87336c6b"
+    }
+  ]
+}
