@@ -95,3 +95,17 @@ ACTOR vehicle.aie1903.campusbus Location(x=0, y=0, z=-27.013)
 - 四站线路驾驶验收
 - 六路相机实拍
 - 官方 cooked/打包版中的同样验证
+
+## 六路相机测试
+
+在带渲染的编辑器服务端上，按 `camera_spec_v2.json` 的六路位姿用 Python 挂载 RGB 相机并保存图像：
+
+- `docs/camera_samples/front.png`
+- `docs/camera_samples/rear.png`
+- `docs/camera_samples/left_front.png`
+- `docs/camera_samples/right_front.png`
+- `docs/camera_samples/left_rear.png`
+- `docs/camera_samples/right_rear.png`
+
+结果：六路相机均成功挂载并输出图像。  
+注意：当前是 Python 按 transform 挂载，不是 Skeleton socket；地图可见性仍受 xodr/场景渲染影响。
