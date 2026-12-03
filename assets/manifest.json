@@ -1,14 +1,14 @@
 {
   "bundle": "CampusBus_CARLA_0.9.16_Windows.zip",
-  "release": "v1.1.1-campusbus-windows",
-  "release_url": "https://github.com/AIE1903/campus-bus-carla/releases/tag/v1.1.1-campusbus-windows",
-  "download_url": "https://github.com/AIE1903/campus-bus-carla/releases/download/v1.1.1-campusbus-windows/CampusBus_CARLA_0.9.16_Windows.zip",
-  "sha256": "7bcc22117dd2f8eda658bbe9d7593864fb2a79321d305502ef24841f712b4dfa",
-  "size": 8837575,
+  "release": "v1.1.2-campusbus-windows",
+  "release_url": "https://github.com/AIE1903/campus-bus-carla/releases/tag/v1.1.2-campusbus-windows",
+  "download_url": "https://github.com/AIE1903/campus-bus-carla/releases/download/v1.1.2-campusbus-windows/CampusBus_CARLA_0.9.16_Windows.zip",
+  "sha256": "3633d21f5f0bb3d6348b5f9af3f895cdd3715b5ef2d1c470d95b50a76ec4e656",
+  "size": 8836413,
   "target": "CARLA 0.9.16 (Windows packaged build)",
   "installer": "Install-CampusBus.ps1",
-  "note": "资产不进 git（方案 B）。本清单是唯一来源；安装见 release/README.md。",
-  "file_count": 100,
+  "note": "资产不进 git（方案 B）。本清单是唯一来源；安装见 release/README.md。安装脚本必须保存为 UTF-8 with BOM。",
+  "file_count": 98,
   "files": [
     {
       "path": "Content/CampusBus/3d66-VRayMtl-16090619-001.uasset",
@@ -431,16 +431,6 @@
       "sha256": "8acf6c790cdb7fb32ac069c72415ab4efcc9411f49a9d8892ac0861291a82bde"
     },
     {
-      "path": "Content/Carla/",
-      "size": 0,
-      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-    },
-    {
-      "path": "Content/Carla/Blueprints/",
-      "size": 0,
-      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-    },
-    {
       "path": "Content/Carla/Blueprints/Vehicles/CampusBus/BP_CampusBus.uasset",
       "size": 8170,
       "sha256": "ea5bcbeaaed828bdc6dd23fa12f729ab734fe751fb9d3cf73f9350dbc10aee86"
@@ -502,8 +492,8 @@
     },
     {
       "path": "Install-CampusBus.ps1",
-      "size": 2948,
-      "sha256": "7c92db34b5ddf38dff97da488676a71f00d759a4eebc8f2b83f37a2f1fd31a2c"
+      "size": 3058,
+      "sha256": "f976e0702a69485e39fc1dff39b0035debdf7e6468167f213b69ec6b2bea68c1"
     },
     {
       "path": "README.md",
