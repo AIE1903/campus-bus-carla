@@ -1,0 +1,12 @@
+{
+  "version": "bus-proposed-v2",
+  "coordinate_frame": "ego_x_forward_y_right_z_up",
+  "cameras": [
+    {"name":"front","x":5.0,"y":0.0,"z":3.95,"yaw":0,"pitch":-19,"fov":110},
+    {"name":"rear","x":-5.0,"y":0.0,"z":3.95,"yaw":180,"pitch":-15,"fov":110},
+    {"name":"left_front","x":4.2,"y":-1.5,"z":3.95,"yaw":180,"pitch":-12,"fov":110},
+    {"name":"right_front","x":4.2,"y":1.5,"z":3.95,"yaw":180,"pitch":-12,"fov":110},
+    {"name":"left_rear","x":-4.2,"y":-1.5,"z":3.95,"yaw":0,"pitch":-12,"fov":110},
+    {"name":"right_rear","x":-4.2,"y":1.5,"z":3.95,"yaw":0,"pitch":-12,"fov":110}
+  ]
+}

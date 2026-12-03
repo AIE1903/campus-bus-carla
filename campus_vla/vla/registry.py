@@ -48,6 +48,7 @@ def _load_builtin() -> None:
         return
     from . import mock  # noqa: F401  导入即注册
     from . import rule_yolo  # noqa: F401  YOLO + 固定规则
+    from . import rule_temporal  # noqa: F401  YOLO + 多目标短窗 Track + 固定规则
 
     _LOADED = True
 
