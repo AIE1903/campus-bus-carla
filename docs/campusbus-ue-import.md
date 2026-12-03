@@ -70,3 +70,28 @@ UE 的 Skeleton `Sockets` 属性在 4.26 Python API 中是 protected，无法通
 对应 ID：`vehicle.aie1903.campusbus`。
 
 注意：仅在编辑器/CDO 中注册；要在打包版生效还需要重新 cook/打包 `VehicleFactory`。
+
+## Spawn 验证（2026-12-03）
+
+在编辑器服务端（Undergarden 地图，未 cook）中：
+
+```text
+WORLD_OK
+COUNT 42
+CAMPUS ['vehicle.aie1903.campusbus']
+BP vehicle.aie1903.campusbus
+SPAWN Actor(id=2, type=vehicle.aie1903.campusbus)
+ACTOR vehicle.aie1903.campusbus Location(x=0, y=0, z=-27.013)
+```
+
+说明：
+
+- `VehicleFactory` 已包含校巴定义（42 个车辆）
+- `VehicleBounds` 修复后，校巴不再在默认出生检查中被拒绝
+- 校巴可以 spawn，并落到地图地面
+
+仍未完成：
+
+- 四站线路驾驶验收
+- 六路相机实拍
+- 官方 cooked/打包版中的同样验证
