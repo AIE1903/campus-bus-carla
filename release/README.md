@@ -262,9 +262,25 @@ v.destroy()
    挂载代码见仓库 `campus_vla/sim/mount.py` 与 `scripts/mount_cameras.py`。
 5. **地图包不含在本 ZIP 里**：要跑校园路线得另装
    [下园地图包](https://github.com/AIE1903/campus-bus-carla/releases/tag/v1.0-undergarden-windows)（975 MB），
-   它自带 `Install-Undergarden.ps1`，安装说明见
-   [UNDERGARDEN_WINDOWS.md](https://github.com/AIE1903/campus-bus-carla/blob/main/docs/UNDERGARDEN_WINDOWS.md)。
-   本包的验证四条**不需要**地图包。
+   它自带 `Install-Undergarden.ps1`。本包的验证四条**不需要**地图包。
+
+   装地图包（本地磁盘上约 8 秒，实测）：
+
+   ```powershell
+   # 解压到任意目录，然后在该目录里执行。$carla 必须改成你自己的路径
+   $carla = 'C:\carla'
+   .\Install-Undergarden.ps1 -CarlaRoot $carla
+   # 有画面地启动（跑路线要用这个，-SystemSettings=Undergarden 不能省）
+   & "$carla\CarlaUE4\Binaries\Win64\CarlaUE4-Win64-Shipping.exe" -dx12 -windowed -quality-level=Epic -SystemSettings=Undergarden
+   ```
+
+   - 顺序无所谓：地图包和本包都只改自己的东西（地图包改 `GameDefaultMap`，本包只换 `VehicleFactory`），
+     两个都装完是先地图后校巴还是反过来都一样。
+   - 两个包的官方说明见
+     [UNDERGARDEN_WINDOWS.md](https://github.com/AIE1903/campus-bus-carla/blob/main/docs/UNDERGARDEN_WINDOWS.md)。
+   - 恢复原默认地图：把 `CarlaUE4/Config/DefaultEngine.ini.bak-undergarden` 改回 `DefaultEngine.ini`；
+     地图文件留在 `Content/undergarden` 也不会被加载。
+
 
 ---
 
@@ -304,6 +320,11 @@ Copy-Item C:\carla\official-backup\VehicleFactory.uexp   $vf\VehicleFactory.uexp
 - 把「落地稳定 `dz_max=0.003 m`」拆成「落地收敛」与「停稳后漂移」两件事并写明口径
 - 补了六路相机的可执行验证脚本（原文只在「实测」里提了一句）
 - 恢复官方 VehicleFactory 改为指向 `official-backup`，并加了「看大小别看时间戳」的警告
+- 补了地图包的安装命令与启动参数（原文只有一个链接）
+
+地图包那一半也演练了：把 `Content/undergarden` 移走、`DefaultEngine.ini` 恢复成装地图前的版本，
+再只照地图包自己的 `README.md` 装回来 —— 8.2 秒、4358 个文件、`GameDefaultMap` 重新指向
+`undergarden_real`，装完再跑本文件第 4 条，仍是 `42 True`、尺寸不变。
 
 ---
 
