@@ -39,6 +39,7 @@ def main() -> int:
                         help=f"适配器名，可选: {', '.join(available())}")
     parser.add_argument("--duration", type=float, default=40.0, help="最长仿真时长（秒）")
     parser.add_argument("--town", default=None, help="覆盖场景文件里的 town")
+    parser.add_argument("--seed", type=int, default=None, help="覆盖场景交通 seed")
     parser.add_argument("--run-id", default=None, help="不给就用时间戳")
     parser.add_argument("--no-render", action="store_true",
                         help="关渲染（集群 headless 批跑用；相机数据仍然出）")
@@ -51,6 +52,8 @@ def main() -> int:
     args = parser.parse_args()
 
     spec = scenarios.load(args.scenario)
+    if args.seed is not None and spec.get("traffic") is not None:
+        spec["traffic"]["seed"] = args.seed
     ego_cfg = spec.get("ego") or {}
     town = args.town or spec.get("town")
 
@@ -62,6 +65,7 @@ def main() -> int:
         town=town,
         render=not args.no_render,
         ego_blueprint=ego_cfg.get("blueprint"),
+        ego_spawn=ego_cfg.get("spawn_xodr"),
     )
 
     runtime = None
@@ -73,6 +77,8 @@ def main() -> int:
             "adapter_config": _adapter_config(adapter),
             **git_state(),
             "python_version": sys.version.split()[0],
+            "ego_spawn_xodr": ego_cfg.get("spawn_xodr"),
+            "traffic_seed": (spec.get("traffic") or {}).get("seed"),
             "town": town,
             "map": env.world.get_map().name,
             "route_length_m": runtime.route_length_m,

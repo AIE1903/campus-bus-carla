@@ -16,6 +16,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from campus_vla.agent.faults import BlockOnceAdapter
 from campus_vla.agent.loop import AgentLoop
 from campus_vla.vla.base import Action
 
@@ -283,3 +284,67 @@ def test_nan_action_becomes_safe_stop() -> None:
     assert all(math.isfinite(action.throttle) for action in env.applied)
     assert any(action.brake == 1.0 for action in env.applied)
     assert any(record["event"] == "error" for record in recorder.inferences)
+
+
+def test_block_once_fault_is_explicit_bounded_and_resettable(monkeypatch) -> None:
+    sleeps = []
+    monkeypatch.setattr("campus_vla.agent.faults.time.sleep", sleeps.append)
+    base = ImmediateAdapter(throttle=0.4)
+    adapter = BlockOnceAdapter(base, block_s=0.2, after_calls=2, block_calls=1)
+
+    adapter.reset("test")
+    for _ in range(4):
+        adapter.act(None)
+    assert sleeps == [0.2]
+    assert adapter.describe()["fault_injection"] == "block_once"
+    assert adapter.describe()["base"]["class"] == "ImmediateAdapter"
+
+    adapter.reset("next run")
+    adapter.act(None)
+    adapter.act(None)
+    adapter.act(None)
+    assert sleeps == [0.2, 0.2]
+
+
+from scripts.run_validation_matrix import build_cases, temporal_pairs, validate_summary
+
+
+def test_validation_matrix_builds_paired_runs_and_checks_watchdog_evidence():
+    args = SimpleNamespace(
+        suite="agent",
+        duration=120.0,
+        town=None,
+        seed=None,
+        seeds="11,22,33",
+        record_inference_images=False,
+        fault_block_s=0.3,
+        model="fake",
+        model_revision=None,
+        scenario="mission_undergarden",
+        mission_file=None,
+        routes=None,
+        stations=None,
+        require_verified_stations=False,
+    )
+    assert len(build_cases(args, "batch")) == 2
+
+    args.suite = "temporal"
+    temporal = build_cases(args, "batch")
+    assert len(temporal) == 18
+    signatures = {
+        (case["args"][case["args"].index("--scenario") + 1],
+         case["args"][case["args"].index("--adapter") + 1],
+         case["args"][case["args"].index("--seed") + 1])
+        for case in temporal
+    }
+    assert len(signatures) == 18
+
+    args.suite = "watchdog"
+    case = build_cases(args, "batch")[0]
+    assert validate_summary(case, {
+        "mission": {"mission_succeeded": True},
+        "inference_timeouts": 1,
+        "late_results_discarded": 1,
+        "watchdog_frames": 5,
+    }) == []
+    assert validate_summary(case, {"mission": {"mission_succeeded": True}})

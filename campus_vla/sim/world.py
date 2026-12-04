@@ -92,6 +92,7 @@ class CarlaEnv:
         fps: Optional[float] = None,
         render: bool = True,
         ego_blueprint: Optional[str] = None,
+        ego_spawn: Optional[Dict[str, Any]] = None,
         timeout_s: float = CARLA_TIMEOUT_S,
         bev_rig: bool = False,
         bev_specs: Optional[Any] = None,
@@ -132,7 +133,7 @@ class CarlaEnv:
         #   自动回收 actor；残留车辆会挤在新自车的出生点上，导致「车原地不动、
         #   真值量到别人」。
         self._cleanup_stale_actors()
-        self._spawn_ego(ego_blueprint)
+        self._spawn_ego(ego_blueprint, ego_spawn)
         self._attach_camera()
         if bev_rig:
             self._attach_bev_cameras()
@@ -184,16 +185,51 @@ class CarlaEnv:
         if removed:
             self.world.tick()   # 让销毁生效，避免新 actor 撞到旧位置
 
-    def _spawn_ego(self, blueprint_id: Optional[str]) -> None:
+    @staticmethod
+    def _resolve_spawn_point(
+        carla: Any,
+        road_map: Any,
+        spawn_points: List[Any],
+        spawn: Optional[Dict[str, Any]],
+    ) -> Any:
+        if not spawn:
+            if not spawn_points:
+                raise RuntimeError("地图没有可用出生点")
+            return spawn_points[0]
+        road_id = int(spawn["road_id"])
+        lane_id = int(spawn["lane_id"])
+        s_m = float(spawn["s"])
+        height_m = float(spawn.get("height_m", 0.0))
+        if not math.isfinite(s_m) or s_m < 0.0 or not math.isfinite(height_m) or height_m < 0.0:
+            raise ValueError("spawn_xodr 的 s/height_m 必须是非负有限数")
+        waypoint = road_map.get_waypoint_xodr(road_id, lane_id, s_m)
+        if waypoint is None:
+            raise ValueError(
+                "找不到 spawn_xodr: road=%s lane=%s s=%s" % (road_id, lane_id, s_m)
+            )
+        transform = waypoint.transform
+        return carla.Transform(
+            carla.Location(
+                x=float(transform.location.x),
+                y=float(transform.location.y),
+                z=float(transform.location.z) + height_m,
+            ),
+            transform.rotation,
+        )
+
+    def _spawn_ego(
+        self,
+        blueprint_id: Optional[str],
+        spawn: Optional[Dict[str, Any]] = None,
+    ) -> None:
         bps = self.world.get_blueprint_library()
         bp = bps.find(blueprint_id) if blueprint_id else self._pick_vehicle(bps)
         bp.set_attribute("role_name", ROLE_EGO)
 
-        spawn_points = self.world.get_map().get_spawn_points()
-        if not spawn_points:
-            raise RuntimeError("地图没有可用出生点")
-
-        point = spawn_points[0]
+        road_map = self.world.get_map()
+        point = self._resolve_spawn_point(
+            self._carla, road_map, road_map.get_spawn_points(), spawn
+        )
         try:
             self._ego = self.world.spawn_actor(bp, point)
         except RuntimeError:

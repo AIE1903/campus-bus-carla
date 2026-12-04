@@ -244,6 +244,7 @@ def run_mission_session(
                             "prompt_version": late_output.prompt_version,
                             "runtime_versions": late_output.runtime_versions,
                             "latency_ms": late_output.latency_ms,
+                            "input_metadata": late_output.input_metadata,
                         })
                     else:
                         record.update({
@@ -313,6 +314,7 @@ def run_mission_session(
             ended_at_wall=output.ended_at_wall,
             decode_config=output.decode_config,
             cuda_max_memory_mb=output.cuda_max_memory_mb,
+            input_metadata=output.input_metadata,
         )
 
     validated = None

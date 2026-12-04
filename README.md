@@ -3,7 +3,7 @@
 在真机之前，先在一个**真实的校园场景**里把「相机 → 感知 → 决策 → 控制」闭环跑通。
 
 - **地图**：把学校的 LG600 三维模型（glb）导入 CARLA 源码版，生成可加载、可行驶的自定义地图
-- **车辆**：CARLA 自带重型卡车 `european_hgv` 当校巴替身（CARLA 0.9.16 没有 bus 蓝图）
+- **车辆**：项目 Release 提供 12 m `vehicle.aie1903.campusbus`；未安装校巴资产时可用 `european_hgv` 做替身，结果分开记录
 - **感知**：YOLO 检测 + 单目地面假设测距，**只看图像，不读真值**
 - **决策**：固定规则（这是留给 VLA 的位置）
 - **评估**：五类指标，口径对齐课程 proposal §4.2
@@ -243,19 +243,21 @@ scripts/run_demo.py              入口
   ├── campus_vla/temporal/       无训练时序支持
   │     tracking.py   类别＋IoU＋地面位置关联、短窗中位数、Track 快照
   │     rule.py       检测测量后的独立时序规则
-  │     history.py    工作包 B 通用模型观测历史（尚未接具体模型）
+  │     history.py    工作包 B 通用模型观测历史（已接 Qwen 离线多图输入）
   │
-  ├── campus_vla/bev/            六路目标级几何 BEV（Draft）
+  ├── campus_vla/bev/            六路目标级几何 BEV（真实结果待验收）
   │     contracts.py  相机／帧／自车位姿契约
   │     sync.py       精确同帧选择与 incomplete 降级
   │     geometry.py   roll=0 的共享测量坐标变换
   │     fusion.py     同帧跨相机目标级融合与来源追溯
   │     rig.py        六路挂载骨架、朝向校验与帧组组装
   │     render.py     JSON 对应的 SVG 展示
+  │     runtime.py    同帧筛选后逐路检测、异常留痕与真值评估
   │
   ├── campus_vla/agent/          异步运行与失效保护
   │     loop.py       主循环：hold-last + watchdog
   │     inference.py  适配器异常／非法动作校验
+  │     faults.py     默认关闭的显式阻塞故障注入
   │
   ├── campus_vla/mission/        VLM 任务层（低频规划，非逐帧控制）
   │     schema.py     计划 schema / 严格解析 / 身份校验
@@ -268,9 +270,9 @@ scripts/run_demo.py              入口
   │     runner.py     预规划停车、超时、记录与总结
   │
   └── campus_vla/                记录与评估
-        recorder.py   逐帧＋推理生命周期＋事件＋missions 落盘
+        recorder.py   逐帧＋推理生命周期＋事件＋missions＋BEV 样本落盘
         run_info.py   代码 commit／dirty 运行清单
-        metrics.py    五类指标（纯函数，可脱机重算）
+        metrics.py    场景指标＋路线横向误差／到站／dwell（纯函数）
         config.py     相机／速度／记录默认值
 ```
 
@@ -350,9 +352,16 @@ CLI 确定性已有离线测试；单帧／时序真实场景对照仍未运行�
 有效推理观测，并记录实际 ID、时刻、相对时间和长度；重复／乱序时间被拒绝，`reset()`
 清除图片、时间和 ID 序列。`yolo_temporal_rule` 已实际消费它（维护历史并把
 `history_length`／ID／相对时间写进 `Action.meta`，观测 ID 与 `frames.jsonl` 对齐），
-但**决策仍是单帧的**：多图推理要由具体模型适配器显式读取 `last_batch`。
-具体 VLM／VLA 尚未选定和接入，因此当前**没有**同模型单图／多图收益、显存／延迟或
-在线多图闭环结论，不能把通用缓存写成模型多帧已完成。
+`yolo_temporal_rule` 的决策仍是单帧；Qwen 任务规划器现已能显式消费 2–4 帧历史，记录图像顺序、ID、相对时间和输入元数据。离线评估支持同模型 single／history 配对、动态标签、计划胜平负、延迟和显存对照，但**尚未运行真实连续帧 Qwen 对照**，因此没有动态收益或在线多图闭环结论。VLA 侧仍待 A／D 提供适配器。
+
+### 六路 BEV 运行入口
+
+```powershell
+python scripts/verify_bev_rig.py --frames 60 --json-out runs/bev_rig.json
+python scripts/run_bev.py --scenario bev_surround --frames 30 --record-images --svg
+```
+
+`run_bev.py` 使用 `bus-proposed-v2` 提案外参，先精确同帧筛选再逐路 YOLO，写 `bev/samples.jsonl`、可选 PNG／SVG、真值匹配和耗时摘要；缺帧或单路检测异常不会输出“完整融合”。它仍是独立感知／评估分支，本分支尚未执行真实六路验收。
 
 ---
 
@@ -361,7 +370,7 @@ CLI 确定性已有离线测试；单帧／时序真实场景对照仍未运行�
 第一版是「自然语言任务＋当前图像→受限技能→确定性执行」，不是逐帧 VLA。Qwen 只在任务开始
 低频产计划；计划经严格 JSON/白名单/参数校验后交给 `MissionExecutor`，任务速度约束再与现有
 YOLO＋规则障碍动作取更保守者，复用 `AgentLoop` 的 hold-last／watchdog／记录。模型不输出油门、
-刹车、转向、坐标或路线，也不能生成 `resume`。
+刹车、转向、坐标或路线点，也不能生成 `resume`；路线技能只能引用运行器注入的 route/station ID。
 
 ```powershell
 # 结构化对照（显式 JSON 文件，不是实时 VLM）
@@ -373,7 +382,19 @@ python scripts/run_mission.py --scenario mission_free_100 `
 python scripts/run_mission.py --scenario mission_free_100 `
   --adapter yolo_rule --planner qwen `
   --instruction "沿当前直道前进100米，最后停稳" --record-inference-images
+
+# 有序路线／多站（synthetic 文件只用于离线示例，不是真实 CARLA 路线）
+python scripts/run_mission.py --scenario mission_free_100 `
+  --planner json --mission-file missions/route_stations_demo.json `
+  --routes missions/synthetic_routes.json --stations missions/synthetic_stations.json
+
+# 真实批次：逐 run 保存命令、日志、summary 和 manifest；dry-run 不执行
+python scripts/run_validation_matrix.py --suite agent --dry-run
+python scripts/run_validation_matrix.py --suite watchdog
+python scripts/run_validation_matrix.py --suite temporal --seeds 11,22,33
 ```
+
+Undergarden registry 用 `scripts/run_undergarden_shuttle_bus.py --export-only --export-dir <dir>` 从同一 GlobalRoutePlanner 路线导出；`scenarios/mission_undergarden.yaml` 固定 Road 16 起点。随后用 `--suite route` 和导出的三份 JSON 运行 C 的跟随器。LocalPlanner 旧指标不能归给 Pure Pursuit。
 
 `missions.jsonl` 保存计划原文、校验后计划、状态迁移、目标/停稳/超调和失败原因；
 `frames.jsonl` 逐帧带 `mission_id/plan_id/mission_state/remaining/stop_reason`。
@@ -383,8 +404,7 @@ python scripts/run_mission.py --scenario mission_free_100 `
 离线计划评估用 `evidence_mode=static_saved/qwen_live` 区分预填文本与实际模型调用；
 `--strict` 校验结构／图像配对，`--require-visual` 进一步要求真实 Qwen 视觉证据。
 
-**当前边界**：代码和纯 Python 测试已完成；没有运行 CARLA 或真实 Qwen，不能宣称 100 m 闭环、
-视觉反事实或停稳精度已经验收。完整契约、状态表、记录字段和未实现项见
+**当前边界**：直道、路线／多站执行链和纯 Python 测试已完成，路线有多站平面 FakeEnv 端到端证据；没有运行真实 CARLA 或真实 Qwen，不能宣称 100 m 闭环、真实停准、视觉反事实或多图收益已经验收。完整契约、状态表、记录字段和未实现项见
 [`docs/mission-agent.md`](docs/mission-agent.md)。
 
 ---
@@ -403,6 +423,8 @@ python scripts/run_mission.py --scenario mission_free_100 `
 | `scan_matrix` | 速度 × 距离参数扫描 | 批量实验 |
 | `mission_free_100` | 静止起步、空路、100 m 任务 | 任务执行器停稳后 `SUCCEEDED` |
 | `mission_blocked_40` | 前方 40 m 持续占道 | 底层障碍优先，任务不能绕过安全层 |
+| `mission_undergarden` | 固定 Road 16 起点的校巴路线任务 | 需另导出 registry，真实结果待验收 |
+| `bev_surround` | 静止自车四周车辆 | 六路检测／融合／真值对照，真实结果待验收 |
 
 ---
 
@@ -477,7 +499,7 @@ python scripts/run_eval.py runs/<run_id> --protection-policy exclude
 
 ## 已知限制
 
-- **CARLA 0.9.16 没有 bus 蓝图**：用 `european_hgv`（7.94×2.89×3.46 m）当校巴替身
+- **校巴蓝图来自项目 Release**：`vehicle.aie1903.campusbus` 已有真实 spawn／行驶记录；未安装资产时默认仍可能选 `european_hgv`，两者结果不得混写
 - **近距离盲区约 2.2 m**：目标贴到车头后相机会看不见，靠「近距离丢失 = 锁死制动」处理
 - **锁死 10 秒后才重新试探**：这是有意的保守设计——盲区里看不见目标时，
   宁可多停也不敢往前挪（早期版本「保持上次距离」会让车以 0.7 m/s 一路蹭到贴死）。
@@ -490,8 +512,7 @@ python scripts/run_eval.py runs/<run_id> --protection-policy exclude
 - **推理和 CARLA 抢 GPU**：8 GB 显存只能跑 CARLA + 小模型
 - **任务 Agent 尚未真实验收**：`mission/` 的代码与纯 Python 测试已完成，但未跑 CARLA／Qwen；
   停稳阈值、超调和距离上下界是暂定值，D／仿真冻结前不能宣称精确停车
-- **任务层首版只做直道单技能**：不接多图历史、BEV、路线/车站和模型反馈重规划；`progress_m`
-  是直道前向投影，不是弯道弧长
+- **路线／车站只有离线闭环证据**：有序路线技能、弧长进度、转向和 dwell 已接入；直道 `progress_m`、路线弧长与车辆累计里程分列。真实 CARLA 路线、在线多图和模型反馈重规划仍待验收／接入
 - **任务暂停/中止由 `mission_supervisor` override 强制制动**，旧在飞推理不会继续巡航；但规划
   仍是 Python 线程，永久卡住时 `os._exit` 只是 CLI 兜底，不是进程隔离或线程回收，迟到结果也
   只在 Recorder 仍可写时留痕
@@ -517,7 +538,8 @@ Set-Content x.md -Value $t -Encoding UTF8
 campus_vla/          代码（见上面「结构」；mission/ 为任务 Agent 层）
 scenarios/           场景即考卷
 missions/            结构化任务文件与离线计划用例样例
-scripts/             run_demo / run_eval / run_mission / eval_mission_plans /
+scripts/             run_demo / run_eval / run_mission / run_bev /
+                     run_validation_matrix / eval_mission_plans /
                      replay_decisions / replay_temporal / calibrate_camera /
                      camera_geometry / check_encoding / check_links / 地图导入工具
 docs/                DEPLOY.md（部署指南）
@@ -527,7 +549,7 @@ docs/                DEPLOY.md（部署指南）
                      meeting-onepager.md（组会一页纸）
                      meeting-2026-11-27.md（11.27 组会纪要，任务与负责人）
                      decision-foundation.md（记录／watchdog／重放 Draft）
-                     bev-contract.md（六路 BEV 契约与采集接线 Draft）
+                     bev-contract.md（六路 BEV 契约、运行入口与验证边界）
                      mission-agent.md（VLM 任务 Agent 契约与验证边界）
 tests/               纯 Python 单测，不需要 CARLA
 maps/                LG600.xodr（路网）+ LG600_environment.fbx（几何源文件）

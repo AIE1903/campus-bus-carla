@@ -30,6 +30,7 @@ FLUSH_INTERVAL_S = 1.0
 _FRAME_META_KEYS = (
     "route_progress_m",
     "station_remaining_m",
+    "goal_distance_m",
     "skill_state",
     "skill_target",
     "skill_route_id",
@@ -237,6 +238,8 @@ class Recorder:
         self.images_dir.mkdir(parents=True, exist_ok=True)
         self.inference_images_dir = self.dir / "inference_images"
         self.mission_images_dir = self.dir / "mission_images"
+        self.bev_dir = self.dir / "bev"
+        self.bev_images_dir = self.bev_dir / "images"
         self.record_inference_images = bool(record_inference_images)
         if self.record_inference_images:
             self.inference_images_dir.mkdir(parents=True, exist_ok=True)
@@ -271,6 +274,7 @@ class Recorder:
         self._event_fp = open(self.dir / "events.jsonl", "w", encoding="utf-8")
         #: 任务记录懒创建：旧 run 不因为没跑任务而多一个空文件。
         self._mission_fp: Optional[Any] = None
+        self._bev_fp: Optional[Any] = None
         #: 主循环和 AgentLoop 工作线程都可能写事件，JSONL 追加必须串行化。
         self._write_lock = threading.RLock()
         self._count = 0
@@ -405,7 +409,7 @@ class Recorder:
                 self._last_flush = now
 
     def _flush_all(self) -> None:
-        for fp in (self._fp, self._inference_fp, self._event_fp, self._mission_fp):
+        for fp in (self._fp, self._inference_fp, self._event_fp, self._mission_fp, self._bev_fp):
             if fp is not None and not fp.closed:
                 fp.flush()
 
@@ -476,6 +480,50 @@ class Recorder:
             }
             self._write(self._mission_fp, payload)
 
+    def write_bev(
+        self,
+        result: Any,
+        batch: Any = None,
+        *,
+        record_images: bool = False,
+        extra: Optional[dict] = None,
+    ) -> None:
+        payload = {
+            "schema_version": 1,
+            "run_id": self.run_id,
+            "recorded_at_wall": time.time(),
+            **result.as_dict(),
+        }
+        images = []
+        if record_images:
+            if batch is None:
+                raise ValueError("记录 BEV 图像时必须提供 batch")
+            self.bev_images_dir.mkdir(parents=True, exist_ok=True)
+            import cv2
+
+            for frame in batch.frames:
+                if frame.image is None:
+                    continue
+                name = "%06d_%s.png" % (frame.sensor_frame, frame.camera_id)
+                path = self.bev_images_dir / name
+                bgr = np.ascontiguousarray(frame.image[:, :, ::-1])
+                queued = self._image_writer.submit(
+                    path, bgr, [int(cv2.IMWRITE_PNG_COMPRESSION), 3]
+                )
+                images.append({
+                    "camera_id": frame.camera_id,
+                    "sensor_frame": frame.sensor_frame,
+                    "image_file": f"bev/images/{name}" if queued else None,
+                    "queued": queued,
+                })
+        payload["images"] = images
+        payload.update(extra or {})
+        with self._write_lock:
+            if self._bev_fp is None:
+                self.bev_dir.mkdir(parents=True, exist_ok=True)
+                self._bev_fp = open(self.bev_dir / "samples.jsonl", "w", encoding="utf-8")
+            self._write(self._bev_fp, payload)
+
     def save_mission_image(self, image: Any, name: str) -> str:
         """同步保存计划所依据的 RGB 图，返回相对路径。
 
@@ -520,7 +568,7 @@ class Recorder:
                 "event": "image_writer_summary",
                 **stats,
             })
-        for fp in (self._fp, self._inference_fp, self._event_fp, self._mission_fp):
+        for fp in (self._fp, self._inference_fp, self._event_fp, self._mission_fp, self._bev_fp):
             if fp is not None and not fp.closed:
                 fp.flush()
                 fp.close()

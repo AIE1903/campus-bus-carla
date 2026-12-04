@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from types import SimpleNamespace
 
 import pytest
 
@@ -14,6 +15,7 @@ from campus_vla.traj.skills import (
     stop_at_station,
 )
 from campus_vla.traj.stations import Station, StationLibrary
+from scripts.run_undergarden_shuttle_bus import ROUTE_ID, _registry_payloads
 
 
 class _Ego:
@@ -285,3 +287,32 @@ def test_should_stop_needs_radius_and_standstill() -> None:
     assert inside_and_still.should_stop is True
     assert inside_and_still.reason == "at_station"
     assert inside_and_still.distance_m == pytest.approx(2.0)
+
+
+def test_undergarden_registry_export_uses_one_route_geometry_and_arc_lengths():
+    def waypoint(x):
+        return SimpleNamespace(
+            transform=SimpleNamespace(location=SimpleNamespace(x=float(x), y=0.0))
+        )
+
+    start = waypoint(0)
+    first = waypoint(10)
+    second = waypoint(20)
+    legs = [
+        ("first", first, [(start, None), (waypoint(5), None), (first, None)]),
+        ("second", second, [(first, None), (waypoint(15), None), (second, None)]),
+    ]
+    route_data, station_data, mission = _registry_payloads(start, legs)
+    routes = RouteLibrary.from_dict(route_data)
+    stations = StationLibrary.from_dict(station_data, routes)
+
+    assert routes.get(ROUTE_ID).length_m == pytest.approx(20.0)
+    assert stations.get("first").resolved_s_m(routes.get(ROUTE_ID)) == pytest.approx(10.0)
+    assert stations.get("second").resolved_s_m(routes.get(ROUTE_ID)) == pytest.approx(20.0)
+    assert station_data["require_verified"] is False
+    assert [skill["station_id"] for skill in mission["skills"]] == ["first", "second"]
+
+    _, verified_stations, _ = _registry_payloads(start, legs, verified=True)
+    verified = StationLibrary.from_dict(verified_stations, routes)
+    assert verified.require_verified is True
+    assert verified.get("first").verified is True

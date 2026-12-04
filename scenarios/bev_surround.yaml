@@ -1,0 +1,24 @@
+name: bev_surround
+description: 静止自车四周车辆；仅用于六路 BEV 采集/检测/融合与真值对照
+route_length_m: 0
+ego:
+  initial_speed_mps: 0
+targets:
+  - kind: vehicle
+    blueprint: vehicle.audi.tt
+    offset_m: 12
+    lateral_m: 0
+  - kind: vehicle
+    blueprint: vehicle.audi.tt
+    offset_m: -12
+    lateral_m: 0
+  - kind: vehicle
+    blueprint: vehicle.audi.tt
+    offset_m: 0
+    lateral_m: 5
+  - kind: vehicle
+    blueprint: vehicle.audi.tt
+    offset_m: 0
+    lateral_m: -5
+expect:
+  collision: false

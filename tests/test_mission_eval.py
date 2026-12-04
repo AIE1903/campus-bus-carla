@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -301,3 +302,104 @@ def test_planner_output_is_compared_after_parse() -> None:
     assert result["cases"][0]["parse_ok"] is True
     assert result["cases"][0]["plan_ok"] is True
     assert result["cases"][0]["latency_ms"] is not None
+
+
+def _input_comparison_cases(duplicate=False):
+    frames = [
+        np.zeros((4, 4, 3), dtype=np.uint8),
+        np.ones((4, 4, 3), dtype=np.uint8),
+        np.full((4, 4, 3), 2, dtype=np.uint8),
+    ]
+    if duplicate:
+        frames[1] = frames[0].copy()
+    history = [
+        {"frame": frame, "observation_id": f"obs-{index}", "timestamp": float(index)}
+        for index, frame in enumerate(frames)
+    ]
+    return [
+        PlanCase(
+            case_id="single",
+            comparison_id="motion-1",
+            motion_label="approaching",
+            input_mode="single",
+            instruction="判断目标运动并规划",
+            expect=_expect(100),
+            history=history,
+        ),
+        PlanCase(
+            case_id="history",
+            comparison_id="motion-1",
+            motion_label="approaching",
+            input_mode="history",
+            instruction="判断目标运动并规划",
+            expect=_expect(100),
+            history=history,
+        ),
+    ]
+
+
+class FakeTemporalPlanner:
+    planner_type = "qwen"
+
+    def __init__(self, with_metadata=True):
+        self.with_metadata = with_metadata
+
+    def plan(self, request):
+        multi = request.history is not None
+        metadata = None
+        if self.with_metadata:
+            metadata = {
+                "image_count": len(request.history.entries) if multi else 1,
+                "history": request.history.metadata() if multi else None,
+            }
+        return PlannerOutput(
+            text=json.dumps(_expect(100) if multi else _expect(None)),
+            planner_type="qwen",
+            model_id="fake/qwen",
+            model_revision="v1",
+            model_commit_hash="deadbeef",
+            prompt_version="test",
+            started_at_wall=1.0,
+            ended_at_wall=1.2 if multi else 1.1,
+            cuda_max_memory_mb=2048.0 if multi else 1024.0,
+            input_metadata=metadata,
+        )
+
+
+def test_same_model_single_multi_comparison_reports_history_win_and_cost():
+    result = evaluate_cases(_input_comparison_cases(), FakeTemporalPlanner())
+    summary = result["summary"]
+    assert summary["input_comparisons"] == 1
+    assert summary["input_comparisons_structural_ok"] == 1
+    assert summary["input_comparisons_ok"] == 1
+    assert summary["dynamic_input_comparisons_ok"] == 1
+    assert summary["history_plan_wins"] == 1
+    comparison = result["input_comparisons"][0]
+    assert comparison["single"]["latency_ms"] == pytest.approx(100.0)
+    assert comparison["history"]["latency_ms"] == pytest.approx(200.0)
+    assert comparison["history"]["history_length"] == 3
+    assert comparison["history"]["cuda_max_memory_mb"] == 2048.0
+
+
+def test_multi_image_comparison_requires_actual_model_input_and_distinct_frames():
+    missing_metadata = evaluate_cases(
+        _input_comparison_cases(), FakeTemporalPlanner(with_metadata=False)
+    )
+    assert missing_metadata["summary"]["input_comparisons_structural_ok"] == 1
+    assert missing_metadata["summary"]["input_comparisons_ok"] == 0
+    assert missing_metadata["summary"]["dynamic_input_comparisons_ok"] == 0
+
+    duplicate = evaluate_cases(_input_comparison_cases(duplicate=True), FakeTemporalPlanner())
+    assert duplicate["summary"]["input_comparisons_structural_ok"] == 0
+    assert duplicate["summary"]["input_comparisons_ok"] == 0
+
+
+def test_static_saved_text_can_validate_structure_but_not_dynamic_model_evidence():
+    cases = _input_comparison_cases()
+    for case in cases:
+        case.plan_text = json.dumps(case.expect)
+    result = evaluate_cases(cases)
+    assert result["evidence_mode"] == "static_saved"
+    assert result["summary"]["input_comparisons_structural_ok"] == 1
+    assert result["summary"]["input_comparisons_ok"] == 0
+    assert result["summary"]["dynamic_input_comparisons_ok"] == 0

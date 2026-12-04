@@ -1,7 +1,7 @@
-# 六相机 BEV 契约与离线实现草案
+# 六相机 BEV 契约、离线实现与真实运行入口
 
-**状态：C 侧本地 Draft，供 B、仿真／A、D 审查；尚未接入真实 CARLA 六传感器。**  
-**范围：C0–C3 的公共类型、同步、共享测量接入、同帧融合、结构化输出和 SVG 展示。自车轨迹生成与跟随不属本草案。**
+**状态：六路采集接线、逐路检测调度、同帧融合、Recorder 和真值评估代码已完成并通过离线测试；本分支尚未执行真实 CARLA 六路验收，公共契约仍待 B、仿真／A、D 审查。**
+**范围：公共类型、同步、共享测量、同帧融合、结构化输出、SVG、真实运行入口与评估。自车轨迹生成与跟随不属本契约。**
 
 ## 1. 已锁定的边界
 
@@ -21,9 +21,13 @@
 | `campus_vla/bev/geometry.py` | 相机地面坐标与自车地面坐标的旋转、平移及合成投影 |
 | `campus_vla/bev/fusion.py` | 每路共享测量、同帧去重、来源追溯、JSON 样本与摘要 |
 | `campus_vla/bev/render.py` | 自车、相机位置／视场、融合目标及状态的 SVG 展示 |
-| `tests/test_bev.py` | C 侧合成、故障和产物测试；不占用 B 的多相机语义测试文件 |
+| `campus_vla/bev/runtime.py` | 先精确同帧筛选、再逐路检测；检测异常留痕；真值仅在融合后用于评估 |
+| `campus_vla/sim/world.py` | 默认关闭的六路 RGB 采集与目标帧组、自车位姿反馈 |
+| `campus_vla/recorder.py` | `bev/samples.jsonl`、可选六路 PNG 引用和写盘统计 |
+| `scripts/run_bev.py` | 真实六路 YOLO／融合／真值对照入口，不接入默认控制分支 |
+| `tests/test_bev.py` | C 侧合成、故障、调度、记录和产物测试；不占用 B 的多相机语义测试文件 |
 
-本次没有修改 `Observation`、`AgentLoop`、`Recorder` 或 `sim/world.py`。因此当前结果是可复跑的离线 Draft，不是六路真实闭环，也不表示公共契约已获批准。
+公共 `Observation` 未改；`AgentLoop` 仅增加可选位姿 extra。真实运行入口仍是独立感知／评估分支，不代表六路真实闭环或公共契约批准。
 
 ## 3. 同步与降级语义
 
@@ -47,14 +51,14 @@
 
 ## 5. 数据产物接口
 
-`BevResult.as_dict()` 是未来 `runs/<run_id>/bev/samples.jsonl` 的单样本内容，包含：
+`Recorder.write_bev()` 把 `BevResult.as_dict()` 写入 `runs/<run_id>/bev/samples.jsonl`，包含：
 
 - 样本／目标帧身份、状态、自车位姿、实际 `CameraSpec` 和六路同步摘要；
 - 每路原始检测、接地点、原始／控制测量、无效原因及车体系坐标；
 - 融合对象、源相机、源检测、融合方法和置信度；
 - 每路检测耗时（由调用方实测传入）、同步与融合耗时。
 
-`BevResult.summary_dict()` 提供数量、合并来源数、错误和耗时摘要。`write_bev_svg()` 输出对应 SVG，并返回实际绘图耗时；大批量落盘和 `summary.json` 汇总仍待 Recorder 接入。图像和生成文件继续放本地 `runs/`，不进入 Git。
+`BevResult.summary_dict()` 提供数量、合并来源数、错误和耗时摘要。`write_bev_svg()` 输出对应 SVG，并返回实际绘图耗时。`run_bev.py` 汇总完整／不完整样本、检出、融合、真值匹配、错误和检测耗时；`--record-images` 保存六路 PNG 引用，丢图进入 `image_writer` 统计。真值和匹配误差作为 `truth_objects／evaluation` 附加在融合结果之后，不参与在线检测或融合。生成文件继续放本地 `runs/`，不进入 Git。
 
 ## 6. 给各成员的审查／依赖清单
 
@@ -85,9 +89,11 @@
 python -m pytest -q tests/test_bev.py
 python -m pytest -q
 python scripts/check_encoding.py docs/bev-contract.md
+python scripts/verify_bev_rig.py --frames 60 --json-out runs/bev_rig.json
+python scripts/run_bev.py --scenario bev_surround --frames 30 --record-images --svg
 ```
 
-尚待公共审查和真实联调：六传感器创建与回调采集、实际外参、多路 YOLO 调度、Recorder 正式接入、真实覆盖／误差／耗时、后方真值扩展以及三类 CARLA 场景。不得把本 Draft 的 SVG、合成测试或纯 Python 通过写成真实六相机闭环已完成。
+尚待公共审查和真实联调：实际安装外参、真实六路逐帧同步与图像、逐路 YOLO 检出、真实覆盖／误差／耗时、后方真值扩展以及三类 CARLA 场景。`bus-proposed-v2` 仍是提案值，不是实测标定。不得把合成测试、假检测器调度测试或纯 Python 通过写成真实六相机闭环已完成。
 
 ## 8. world 接线进度（2026-12-01）
 
@@ -103,10 +109,10 @@ python scripts/check_encoding.py docs/bev-contract.md
 
 | 项 | 负责人 | 状态 |
 |---|---|---|
-| 真实安装位／外参 | 仿真侧 | `PLACEHOLDER_VERSION = placeholder-v1`，占位数值不可当标定结果 |
-| 多路 YOLO 调度与融合 | C | 未做；现在只有采集，没有逐路检测 |
-| Recorder 正式接入 | C（字段经 D 审） | 未做；`bev_capture_report()` 提供了记录入口但未写盘 |
+| 真实安装位／外参 | 仿真侧 | 默认仍为 `placeholder-v1`；`run_bev.py` 显式用 `bus-proposed-v2` 提案值，两者都不是实测标定 |
+| 多路 YOLO 调度与融合 | C | 代码与假检测器测试已完成；真实检出待跑 |
+| Recorder 正式接入 | C（字段经 D 审） | `samples.jsonl`、PNG 引用和汇总已实现；字段仍待 D 审 |
 | 真实覆盖／误差／耗时 | C＋仿真 | 未做；需要真实六路画面才能谈覆盖 |
 
-结论不变：**六传感器创建代码已就位，但没有跑过一次真实六路，不得写成"真实六相机 BEV 已完成"。**
+结论不变：**采集、检测、融合和记录代码已就位，但本分支没有跑过真实六路，不得写成"真实六相机 BEV 已完成"。**
 

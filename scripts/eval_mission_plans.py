@@ -6,7 +6,9 @@
  "plan_text":"（static 模式用）"}
 
 static 模式不调用模型，只比较已保存的 plan_text；qwen 模式才真正加载模型。
-真实 V01/V02 图像需要在云端 CARLA 采集后填入。
+另支持 input_mode/comparison_id/motion_label/history 的同模型单图／多图对照；
+--require-dynamic 要求真实模型输入证据与动态标签，不要求多图必须胜出。
+真实图像需要在云端 CARLA 采集后填入。
 """
 
 from __future__ import annotations
@@ -40,6 +42,10 @@ def _load_cases(path: Path) -> list[PlanCase]:
             pair_id=payload.get("pair_id"),
             image_path=payload.get("image"),
             plan_text=payload.get("plan_text"),
+            history=list(payload.get("history") or []),
+            input_mode=str(payload.get("input_mode") or "single"),
+            comparison_id=payload.get("comparison_id"),
+            motion_label=payload.get("motion_label"),
         ))
     if not cases:
         raise SystemExit(f"{path} 没有用例")
@@ -57,6 +63,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="存在计划不匹配、解析失败、结构或图像配对失败时返回退出码 2")
     parser.add_argument("--require-visual", action="store_true",
                         help="要求全部配对具备不同真实图像及实时 Qwen 证据；隐含 --strict")
+    parser.add_argument("--require-dynamic", action="store_true",
+                        help="要求单图/多图对照均有真实 Qwen 输入证据和动态标签；不要求多图必须胜出")
     args = parser.parse_args(argv)
 
     cases = _load_cases(Path(args.cases))
@@ -85,7 +93,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         f"cases={summary['cases']} plan_ok={summary['plan_ok']} "
         f"pairs_ok={summary['pairs_ok']}/{summary['pairs']} "
         f"visual_input_pairs_ok={summary['visual_input_pairs_ok']} "
-        f"visual_pairs_ok={summary['visual_pairs_ok']}/{summary['visual_pairs']}"
+        f"visual_pairs_ok={summary['visual_pairs_ok']}/{summary['visual_pairs']} "
+        f"input_comparisons={summary['input_comparisons_ok']}/{summary['input_comparisons']} "
+        f"history_wins={summary['history_plan_wins']} single_wins={summary['single_plan_wins']}"
     )
     strict_failed = (
         summary["plan_ok"] != summary["cases"]
@@ -94,6 +104,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             pair["kind"] != "structural" and not pair["visual_input_ok"]
             for pair in result["pairs"]
         )
+        or summary["input_comparisons_structural_ok"] != summary["input_comparisons"]
     )
     visual_failed = (
         summary["pairs"] == 0
@@ -103,6 +114,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     if (args.strict or args.require_visual) and strict_failed:
         return 2
     if args.require_visual and visual_failed:
+        return 2
+    dynamic_failed = (
+        result["evidence_mode"] != "qwen_live"
+        or summary["input_comparisons"] == 0
+        or summary["dynamic_input_comparisons"] != summary["input_comparisons"]
+        or summary["dynamic_input_comparisons_ok"] != summary["input_comparisons"]
+    )
+    if args.require_dynamic and dynamic_failed:
         return 2
     return 0
 

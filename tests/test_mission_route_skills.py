@@ -371,3 +371,11 @@ def test_projection_at_endpoint_does_not_count_overshoot_as_arrival() -> None:
 
     with pytest.raises(RouteSkillError, match="冲过目标"):
         controller.step(_Ego(30.0), speed_mps=0.0, now_s=1.0)
+
+
+def test_controller_rejects_far_route_start_instead_of_snapping() -> None:
+    routes, _, _ = _libs()
+    spec = resolve_spec(_Skill("follow_route", route_id="straight"), routes, None)
+    controller = RouteSkillController(spec, max_snap_m=5.0)
+    with pytest.raises(RouteSkillError, match="超过最大吸附距离"):
+        controller.start(_Ego(0.0, 20.0))

@@ -15,7 +15,7 @@ from ..config import MISSION_MAX_DISTANCE_M, MISSION_MIN_DISTANCE_M
 from .planner import PlannerUnavailable
 from .schema import MissionRequest, PlannerOutput
 
-PROMPT_VERSION = "mission-prompt-v2"
+PROMPT_VERSION = "mission-prompt-v3"
 DEFAULT_MODEL_ID = "Qwen/Qwen2.5-VL-7B-Instruct"
 
 _REQUIRED_MODULES = ("torch", "transformers", "qwen_vl_utils", "PIL")
@@ -171,12 +171,43 @@ class QwenMissionPlanner:
         from PIL import Image
         import numpy as np
 
-        frame = np.asarray(request.frame)
-        if frame.ndim != 3 or frame.shape[2] != 3:
-            raise ValueError("request.frame 必须是 (H, W, 3) RGB 图像")
-        if frame.dtype != np.uint8:
-            frame = frame.astype(np.uint8)
-        image = Image.fromarray(frame)
+        def pil_image(frame):
+            array = np.asarray(frame)
+            if array.ndim != 3 or array.shape[2] != 3:
+                raise ValueError("历史图像必须是 (H, W, 3) RGB")
+            return Image.fromarray(array.astype(np.uint8, copy=False))
+
+        history = request.history
+        entries = tuple(history.entries) if history is not None else ()
+        if len(entries) > 4:
+            raise ValueError("Qwen 历史最多接受 4 帧")
+        if entries:
+            current = entries[-1]
+            if current.observation_id != request.observation_id:
+                raise ValueError("历史最后一帧 observation_id 与当前请求不一致")
+            if abs(float(current.observation.timestamp) - float(request.observation_timestamp)) > 1e-6:
+                raise ValueError("历史最后一帧时刻与当前请求不一致")
+            if not np.array_equal(np.asarray(request.frame), np.asarray(current.observation.frame)):
+                raise ValueError("历史最后一帧图像与当前请求不一致")
+
+        user_content = []
+        if entries:
+            user_content.append({
+                "type": "text",
+                "text": "图像按 oldest→newest 排列；每帧文字给出 observation_id 和相对当前时刻。",
+            })
+            for entry in entries:
+                user_content.append({
+                    "type": "text",
+                    "text": "%s | t=%+.3fs" % (
+                        entry.observation_id,
+                        float(entry.observation.timestamp) - float(request.observation_timestamp),
+                    ),
+                })
+                user_content.append({"type": "image", "image": pil_image(entry.observation.frame)})
+        else:
+            user_content.append({"type": "image", "image": pil_image(request.frame)})
+        user_content.append({"type": "text", "text": str(request.instruction)})
 
         return [
             {
@@ -192,13 +223,7 @@ class QwenMissionPlanner:
                     ),
                 }],
             },
-            {
-                "role": "user",
-                "content": [
-                    {"type": "image", "image": image},
-                    {"type": "text", "text": str(request.instruction)},
-                ],
-            },
+            {"role": "user", "content": user_content},
         ]
 
     # ------------------------------------------------------------ 推理
@@ -223,6 +248,16 @@ class QwenMissionPlanner:
                 "max_new_tokens": self.max_new_tokens,
             },
             cuda_max_memory_mb=self._cuda_max_memory_mb(),
+            input_metadata={
+                "image_count": (
+                    len(request.history.entries)
+                    if request.history is not None and request.history.entries else 1
+                ),
+                "history": (
+                    request.history.metadata()
+                    if request.history is not None and request.history.entries else None
+                ),
+            },
         )
         self.last_output = output
         return output

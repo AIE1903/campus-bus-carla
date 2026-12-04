@@ -144,6 +144,7 @@ class MissionRequest:
     allowed_skills: Tuple[str, ...] = ("go_forward", "stop")
     route_ids: Tuple[str, ...] = ()
     station_ids: Tuple[str, ...] = ()
+    history: Any = None
     min_distance_m: float = MISSION_MIN_DISTANCE_M
     max_distance_m: float = MISSION_MAX_DISTANCE_M
 
@@ -164,6 +165,7 @@ class PlannerOutput:
     error: Optional[str] = None
     decode_config: Optional[Dict[str, Any]] = field(default=None)
     cuda_max_memory_mb: Optional[float] = None
+    input_metadata: Optional[Dict[str, Any]] = None
 
     @property
     def latency_ms(self) -> Optional[float]:

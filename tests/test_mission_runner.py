@@ -47,6 +47,7 @@ class FakeMissionEnv:
         self.progress_m += self.speed_mps * dt
         self.world_time += dt
         self.applied.append(action)
+        time.sleep(0.001)
         return SimpleNamespace(
             timestamp=self.world_time,
             frame=np.zeros((8, 8, 3), dtype=np.uint8),

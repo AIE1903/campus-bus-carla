@@ -6,6 +6,7 @@ import math
 
 import pytest
 
+from campus_vla.sim.world import CarlaEnv
 from campus_vla.sim.ego_state import (
     EgoState,
     MissionProgress,
@@ -246,3 +247,40 @@ def test_ego_state_accepts_zero_mission_values_boundary():
     )
     assert math.isclose(state.mission_progress, 0.0)
     assert state.as_dict()["mission_distance_m"] == 0.0
+
+
+def test_spawn_xodr_resolution_is_explicit_and_preserves_default():
+    class _Carla:
+        Location = _Location
+        Transform = _Transform
+
+    class _Map:
+        def get_waypoint_xodr(self, road_id, lane_id, s_m):
+            if (road_id, lane_id, s_m) == (16, 1, 317.0):
+                return type("Waypoint", (), {
+                    "transform": _Transform(_Location(10.0, 20.0, 0.5), _Rotation(yaw=90.0))
+                })()
+            return None
+
+    default = _Transform(_Location(1.0, 2.0, 3.0))
+    assert CarlaEnv._resolve_spawn_point(_Carla, _Map(), [default], None) is default
+
+    point = CarlaEnv._resolve_spawn_point(
+        _Carla,
+        _Map(),
+        [],
+        {"road_id": 16, "lane_id": 1, "s": 317.0, "height_m": 1.15},
+    )
+    assert point.location.x == 10.0
+    assert point.location.y == 20.0
+    assert point.location.z == pytest.approx(1.65)
+    assert point.rotation.yaw == 90.0
+
+    with pytest.raises(ValueError, match="找不到 spawn_xodr"):
+        CarlaEnv._resolve_spawn_point(
+            _Carla, _Map(), [], {"road_id": 1, "lane_id": 1, "s": 0.0}
+        )
+    with pytest.raises(ValueError, match="非负有限数"):
+        CarlaEnv._resolve_spawn_point(
+            _Carla, _Map(), [], {"road_id": 16, "lane_id": 1, "s": -1.0}
+        )

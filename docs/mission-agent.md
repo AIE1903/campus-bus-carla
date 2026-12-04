@@ -27,7 +27,7 @@ MissionRule 任务动作 ＋ 现有 YOLO＋规则障碍动作 → 取更保守�
 - `--planner json` 是显式结构化对照/回退，run 会标成 `planner_type=json`、`realtime_vlm=false`；
   同一个 run 不会静默切换规划器。
 - 直道任务保持单前视、单技能；路线任务已接有序 `follow_route`／`stop_at_station`、真实位姿反馈和 dwell 后起步，但目前只有平面 FakeEnv 端到端证据，真实 CARLA 路线仍待验收。
-- 多图历史、真实六路 BEV 和模型反馈重规划仍不在当前已验证路径中。
+- 多图离线输入／对照机制已实现；真实动态对照、在线多图、真实六路 BEV 结果和模型反馈重规划仍不在当前已验证路径中。
 
 ## 2. 计划 schema
 
@@ -224,6 +224,20 @@ python scripts/eval_mission_plans.py --cases <cases.jsonl> --planner qwen --out 
   还要求至少一个配对且所有配对都有真实 Qwen 视觉证据。原始无图 static smoke 可用 `--strict`，
   但不能通过 `--require-visual`。真实 V01/V02 图像需要云端 CARLA 采集，当前没有真实模型结果。
 
+### 同模型单图／多图对照
+
+用例可另带 `input_mode`、`comparison_id`、`motion_label` 和 `history`：
+
+```json
+{"case_id":"approach_multi","comparison_id":"approach-1","motion_label":"approaching","input_mode":"history","instruction":"判断运动并规划","expect":{"version":1,"skills":[{"name":"stop"}]},"history":[{"image":"f0.png","observation_id":"o0","timestamp":10.0},{"image":"f1.png","observation_id":"o1","timestamp":10.05}]}
+```
+
+- `history` 为 2–4 帧，经 `ObservationHistory` 校验时间严格递增；Qwen 实际收到 oldest→newest 图像和相对时间，`input_metadata` 记录图像数、ID、时刻和顺序。
+- 同一 `comparison_id` 必须恰好包含 single／history 两个成员，当前图像指纹、任务和期望一致；历史帧内容不得重复。
+- `model_input_ok` 要求实际返回的输入元数据与请求一致；静态预填文本只能得到 `structural_ok`，不能得到真实模型对照证据。
+- 结果分列双方计划、延迟、显存、`history_plan_win／single_plan_win／both_plan_ok`。`--require-dynamic` 要求真实 Qwen 输入证据与动态标签齐全，**不要求多图必须胜出**，负收益同样保留。
+- 当前只完成离线机制与假规划器测试，没有真实连续帧 Qwen 对照；因此在线低频多图重规划尚未接入。
+
 ## 8. 验证边界
 
 本地已完成：
@@ -239,7 +253,7 @@ python scripts/eval_mission_plans.py --cases <cases.jsonl> --planner qwen --out 
 - 官方图 M01–M08（JSON 100 m、实时 Qwen 100 m、障碍、视觉反事实、超时、暂停恢复、道外、行人）。
 - Qwen 真实显存/延迟、Windows＋NVIDIA 校园运行者、LG600/Undergarden 与公共运行时接入。
 - D 的停稳/超调/误停/保护介入口径；B＋C 的 Qwen、schema 与反事实样本冻结。
-- 公共字段审查；多图历史、真实六路 BEV、模型反馈重规划仍未实现。
+- 公共字段审查；多图离线输入与对照机制已实现但无真实 Qwen 动态结果，在线多图和模型反馈重规划仍未接入；真实六路 BEV 运行结果另见 BEV 契约，仍待验收。
 - 路线／车站已接 schema、执行器、CLI、记录和 dwell 后起步，并有平面 FakeEnv 多站端到端用例；真实 CARLA 弯道、停准、多站路线和校园 verified 站点仍未验收。
 
 ## 9. 公共契约增量

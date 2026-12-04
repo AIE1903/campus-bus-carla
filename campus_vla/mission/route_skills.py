@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from campus_vla.traj import (
+    DEFAULT_MAX_SNAP_M,
     DEFAULT_STOP_SPEED_EPS_MPS,
     EgoTrajectory,
     PurePursuitFollower,
@@ -177,12 +178,16 @@ class RouteSkillController:
         follower: Optional[PurePursuitFollower] = None,
         arrive_speed_eps_mps: float = DEFAULT_ARRIVE_SPEED_EPS_MPS,
         route_end_eps_m: float = DEFAULT_ROUTE_END_EPS_M,
+        max_snap_m: float = DEFAULT_MAX_SNAP_M,
     ) -> None:
         self.spec = spec
         self.generator = generator or RouteTrajectoryGenerator()
         self.follower = follower or PurePursuitFollower()
         self.arrive_speed_eps_mps = float(arrive_speed_eps_mps)
         self.route_end_eps_m = float(route_end_eps_m)
+        if max_snap_m <= 0.0:
+            raise ValueError("max_snap_m 必须为正数")
+        self.max_snap_m = float(max_snap_m)
         self._state = "driving"
         self._arrived_at_s: Optional[float] = None
         self._trajectory: Optional[EgoTrajectory] = None
@@ -198,9 +203,15 @@ class RouteSkillController:
     def start(self, ego: Any) -> EgoTrajectory:
         """用当前位姿生成这一段的轨迹（每段只生成一次）。"""
         try:
-            self._start_s_m = self.spec.route.project(
+            start_s, lateral = self.spec.route.project(
                 float(getattr(ego, "x")), float(getattr(ego, "y"))
-            )[0]
+            )
+            if abs(float(lateral)) > self.max_snap_m:
+                raise RouteSkillError(
+                    "自车距路线 %.3f m，超过最大吸附距离 %.3f m"
+                    % (abs(float(lateral)), self.max_snap_m)
+                )
+            self._start_s_m = start_s
             if self.spec.kind == "stop_at_station":
                 assert self.spec.station is not None
                 plan = stop_at_station(
@@ -246,15 +257,15 @@ class RouteSkillController:
         speed = float(speed_mps)
 
         if self._state == "done":
-            return self._tag(self._stop(), s_local, remaining), self._status(s_local, remaining, 0.0)
+            return self._tag(self._stop(), s_local, remaining, goal_distance), self._status(s_local, remaining, 0.0)
 
         if self._state == "dwelling":
             assert self._arrived_at_s is not None
             left = max(0.0, self.spec.dwell_s - (float(now_s) - self._arrived_at_s))
             if left <= 1e-6:
                 self._state = "done"
-                return self._tag(self._stop(), s_local, remaining), self._status(s_local, remaining, 0.0)
-            return self._tag(self._stop(), s_local, remaining), self._status(s_local, remaining, left)
+                return self._tag(self._stop(), s_local, remaining, goal_distance), self._status(s_local, remaining, 0.0)
+            return self._tag(self._stop(), s_local, remaining, goal_distance), self._status(s_local, remaining, left)
 
         # driving / arriving：投影到末端不等于物理上到达目标。
         projected_at_end = remaining <= self._arrival_threshold()
@@ -268,9 +279,9 @@ class RouteSkillController:
             if self.spec.kind == "stop_at_station" and self.spec.dwell_s > 1e-6:
                 self._state = "dwelling"
                 self._arrived_at_s = float(now_s)
-                return self._tag(self._stop(), s_local, remaining), self._status(s_local, remaining, self.spec.dwell_s)
+                return self._tag(self._stop(), s_local, remaining, goal_distance), self._status(s_local, remaining, self.spec.dwell_s)
             self._state = "done"
-            return self._tag(self._stop(), s_local, remaining), self._status(s_local, remaining, 0.0)
+            return self._tag(self._stop(), s_local, remaining, goal_distance), self._status(s_local, remaining, 0.0)
 
         if near_goal:
             self._state = "arriving"
@@ -293,7 +304,7 @@ class RouteSkillController:
                 intent="BRAKE",
                 meta=dict(action.meta),
             )
-        return self._tag(action, s_local, remaining), self._status(s_local, remaining, 0.0)
+        return self._tag(action, s_local, remaining, goal_distance), self._status(s_local, remaining, 0.0)
 
     # ---- 内部 -------------------------------------------------------
     def _arrival_threshold(self) -> float:
@@ -301,7 +312,9 @@ class RouteSkillController:
             return self.spec.stop_radius_m
         return self.route_end_eps_m
 
-    def _tag(self, action: Action, s_local: float, remaining_m: float) -> Action:
+    def _tag(
+        self, action: Action, s_local: float, remaining_m: float, goal_distance_m: float
+    ) -> Action:
         """把记录需要的进度写进 ``Action.meta``；recorder 据此写 frames.jsonl。"""
         progress_m = float(self._start_s_m or 0.0) + float(s_local)
         action.meta.update({
@@ -310,6 +323,7 @@ class RouteSkillController:
                 round(float(remaining_m), 3)
                 if self.spec.kind == "stop_at_station" else None
             ),
+            "goal_distance_m": round(float(goal_distance_m), 3),
             "skill_state": self._state,
             "skill_target": self.spec.target_label(),
             "skill_route_id": self.spec.route.route_id,

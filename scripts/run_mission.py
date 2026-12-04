@@ -24,6 +24,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from campus_vla import scenarios  # noqa: E402
+from campus_vla.agent.faults import BlockOnceAdapter  # noqa: E402
 from campus_vla.config import (  # noqa: E402
     MISSION_MAX_DISTANCE_M,
     MISSION_MAX_PLAN_OBSERVATION_AGE_S,
@@ -125,11 +126,18 @@ def main() -> int:
     parser.add_argument("--hold-s", type=float, default=MISSION_POST_FAILURE_HOLD_S,
                         help="规划失败后保持 STOP 并记录的时长")
     parser.add_argument("--town", default=None, help="覆盖场景文件里的 town")
+    parser.add_argument("--seed", type=int, default=None, help="覆盖场景交通 seed")
     parser.add_argument("--run-id", default=None)
     parser.add_argument("--mission-id", default=None)
     parser.add_argument("--no-render", action="store_true")
     parser.add_argument("--max-inference-s", type=float, default=5.0,
                         help="底层障碍适配器在飞推理超时")
+    parser.add_argument("--fault-block-s", type=float, default=0.0,
+                        help="显式故障注入：阻塞底层适配器；0 关闭")
+    parser.add_argument("--fault-after-calls", type=int, default=5,
+                        help="故障注入前允许的正常底层推理次数")
+    parser.add_argument("--fault-block-calls", type=int, default=1,
+                        help="阻塞的底层推理次数，默认 1 次后恢复")
     parser.add_argument("--max-observation-age-s", type=float, default=1.0,
                         help="底层动作允许的来源观测年龄（仿真秒）")
     parser.add_argument("--record-inference-images", action="store_true",
@@ -144,6 +152,8 @@ def main() -> int:
     route_follower = PurePursuitFollower()
 
     spec = scenarios.load(args.scenario)
+    if args.seed is not None and spec.get("traffic") is not None:
+        spec["traffic"]["seed"] = args.seed
     ego_cfg = spec.get("ego") or {}
     town = args.town or spec.get("town")
     mission_id = args.mission_id or generate_mission_id()
@@ -157,6 +167,15 @@ def main() -> int:
         return 2
 
     obstacle = build(args.adapter)
+    if args.fault_block_s < 0.0:
+        raise SystemExit("--fault-block-s 不能为负数")
+    if args.fault_block_s > 0.0:
+        obstacle = BlockOnceAdapter(
+            obstacle,
+            block_s=args.fault_block_s,
+            after_calls=args.fault_after_calls,
+            block_calls=args.fault_block_calls,
+        )
     rule = MissionRule()
 
     from campus_vla.sim.scenario import build as build_scenario
@@ -166,6 +185,7 @@ def main() -> int:
         town=town,
         render=not args.no_render,
         ego_blueprint=ego_cfg.get("blueprint"),
+        ego_spawn=ego_cfg.get("spawn_xodr"),
     )
     runtime = None
     try:
@@ -201,6 +221,9 @@ def main() -> int:
             "planner_type": planner.planner_type,
             "planner_config": planner.describe(),
             "realtime_vlm": planner.planner_type == "qwen",
+            "fault_injection": (
+                _adapter_config(obstacle) if args.fault_block_s > 0.0 else None
+            ),
             "mission_schema_version": 1,
             "mission_config": mission_config,
             "mission_id": mission_id,
@@ -208,6 +231,8 @@ def main() -> int:
             "mission_file": args.mission_file,
             "render_mode": "no_render" if args.no_render else "rgb",
             "vehicle_dynamics_blueprint": str(env.ego.type_id),
+            "ego_spawn_xodr": ego_cfg.get("spawn_xodr"),
+            "traffic_seed": (spec.get("traffic") or {}).get("seed"),
             "route_id": None,
             "route_ids": list(routes.ids()) if routes is not None else [],
             "station_ids": list(stations.ids()) if stations is not None else [],
@@ -280,6 +305,9 @@ def main() -> int:
             "adapter": "mission_agent",
             "obstacle_adapter": args.adapter,
             "planner_type": planner.planner_type,
+            "fault_injection": (
+                _adapter_config(obstacle) if args.fault_block_s > 0.0 else None
+            ),
             "town": town,
             "route_length_m": runtime.route_length_m,
             "mission": result["mission"],

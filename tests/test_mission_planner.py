@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,6 +18,8 @@ from campus_vla.mission.qwen_planner import (  # noqa: E402
     _system_prompt,
 )
 from campus_vla.mission.schema import MissionRequest  # noqa: E402
+from campus_vla.temporal.history import ObservationHistory  # noqa: E402
+from campus_vla.vla.base import Observation  # noqa: E402
 
 
 def _request(**overrides) -> MissionRequest:
@@ -125,3 +128,68 @@ def test_qwen_prompt_only_offers_injected_route_and_station_ids() -> None:
     assert "campus_loop" in prompt
     assert "gate, library" in prompt
     assert "不输出坐标" in prompt
+
+
+def _history_request():
+    history = ObservationHistory(max_observations=2)
+    history.append(Observation(
+        timestamp=1.0,
+        frame=np.zeros((4, 4, 3), dtype=np.uint8),
+        speed_mps=0.0,
+        instruction="test",
+    ), observation_id="old")
+    batch = history.append(Observation(
+        timestamp=2.0,
+        frame=np.ones((4, 4, 3), dtype=np.uint8),
+        speed_mps=0.0,
+        instruction="test",
+    ), observation_id="current")
+    return _request(
+        observation_id="current",
+        observation_timestamp=2.0,
+        frame=np.ones((4, 4, 3), dtype=np.uint8),
+        history=batch,
+    )
+
+
+def test_qwen_builds_ordered_timestamped_multi_image_messages():
+    request = _history_request()
+    planner = QwenMissionPlanner()
+    messages = planner.build_messages(request)
+    content = messages[1]["content"]
+    assert sum(item["type"] == "image" for item in content) == 2
+    assert "oldest→newest" in content[0]["text"]
+    assert "old | t=-1.000s" in content[1]["text"]
+    assert "current | t=+0.000s" in content[3]["text"]
+
+    mismatched = _request(
+        observation_id="other",
+        observation_timestamp=2.0,
+        frame=request.frame,
+        history=request.history,
+    )
+    with pytest.raises(ValueError, match="observation_id"):
+        planner.build_messages(mismatched)
+
+    mismatched_image = _request(
+        observation_id="current",
+        observation_timestamp=2.0,
+        frame=np.full((4, 4, 3), 2, dtype=np.uint8),
+        history=request.history,
+    )
+    with pytest.raises(ValueError, match="图像"):
+        planner.build_messages(mismatched_image)
+
+
+def test_qwen_output_records_actual_multi_image_input_metadata():
+    class FakeQwen(QwenMissionPlanner):
+        def _load(self):
+            pass
+
+        def _generate(self, request):
+            return '{"version": 1, "skills": [{"name": "stop"}]}'
+
+    output = FakeQwen().plan(_history_request())
+    assert output.input_metadata["image_count"] == 2
+    assert output.input_metadata["history"]["history_observation_ids"] == ["old", "current"]
+    assert output.input_metadata["history"]["history_order"] == "oldest_to_newest"

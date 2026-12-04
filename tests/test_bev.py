@@ -6,6 +6,7 @@ import json
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -17,12 +18,16 @@ from campus_vla.bev import (
     EgoPose,
     MultiCameraFrame,
     BevFusionEngine,
+    BevRuntime,
     camera_ground_to_vehicle,
+    evaluate_bev_result,
+    truth_from_actors,
     project_vehicle_ground_point,
     vehicle_to_camera_ground,
 )
 from campus_vla.bev.render import write_bev_svg
 from campus_vla.perception.yolo import Detection
+from campus_vla.recorder import Recorder
 
 
 def _spec(
@@ -352,3 +357,106 @@ def test_frame_local_ids_do_not_become_cross_frame_tracks():
     second = engine.process(_batch((front,), frame_id=41, timestamp=5.05), detections)
     assert first.objects[0].frame_local_object_id != second.objects[0].frame_local_object_id
     assert first.objects[0].bev_x_m == pytest.approx(second.objects[0].bev_x_m)
+
+
+class _FakeBevDetector:
+    weights = "fake.pt"
+    conf = 0.25
+    iou = 0.45
+    device = "cpu"
+    imgsz = 640
+
+    def __init__(self, fail_camera_value=None):
+        self.calls = []
+        self.fail_camera_value = fail_camera_value
+
+    def detect(self, image):
+        value = int(image[0, 0, 0])
+        self.calls.append(value)
+        if value == self.fail_camera_value:
+            raise RuntimeError("synthetic detector failure")
+        return []
+
+
+def _runtime_batch(specs, include_rear=True):
+    frames = [
+        _frame(specs[0], image=np.full((2, 2, 3), 1, dtype=np.uint8)),
+    ]
+    if include_rear:
+        frames.append(_frame(specs[1], image=np.full((2, 2, 3), 2, dtype=np.uint8)))
+    return _batch(specs, frames=frames)
+
+
+def test_runtime_detects_only_exact_complete_target_frame():
+    specs = (_spec("front"), _spec("rear", yaw=180.0))
+    detector = _FakeBevDetector()
+    runtime = BevRuntime(specs, detector)
+    result = runtime.process(_runtime_batch(specs))
+
+    assert result.complete
+    assert sorted(detector.calls) == [1, 2]
+    assert set(result.timing_ms["detection_by_camera"]) == {"front", "rear"}
+    assert runtime.describe()["schedule"].startswith("exact_target_frame")
+
+
+def test_runtime_skips_detection_when_sync_incomplete_and_records_camera_error():
+    specs = (_spec("front"), _spec("rear", yaw=180.0))
+    detector = _FakeBevDetector()
+    runtime = BevRuntime(specs, detector)
+    missing = runtime.process(_runtime_batch(specs, include_rear=False))
+    assert not missing.complete
+    assert detector.calls == []
+
+    detector = _FakeBevDetector(fail_camera_value=2)
+    runtime = BevRuntime(specs, detector)
+    failed = runtime.process(_runtime_batch(specs))
+    assert not failed.complete
+    assert "detection_error:RuntimeError" in failed.errors["rear"]
+    assert failed.objects == ()
+
+
+def test_truth_evaluation_is_after_fusion_and_reports_errors():
+    spec = _spec("front")
+    detection = _det_for_point(spec, 8.0, 1.0)
+    result = BevFusionEngine((spec,)).process(
+        _batch((spec,)), {"front": [detection]}
+    )
+    evaluation = evaluate_bev_result(result, [{
+        "truth_id": 7,
+        "class_name": "car",
+        "bev_x_m": 8.5,
+        "bev_y_m": 1.0,
+    }])
+    assert evaluation["matched_count"] == 1
+    assert evaluation["error_max_m"] == pytest.approx(0.5)
+    assert "not an input" in evaluation["note"]
+
+
+def test_recorder_writes_bev_sample_images_and_evaluation(tmp_path: Path):
+    specs = (_spec("front"), _spec("rear", yaw=180.0))
+    batch = _runtime_batch(specs)
+    result = BevFusionEngine(specs).process(batch, {"front": [], "rear": []})
+    recorder = Recorder(
+        run_id="bev_record",
+        out_root=tmp_path,
+        scenario="bev_test",
+        image_every_n=10_000,
+    )
+    recorder.write_bev(
+        result,
+        batch,
+        record_images=True,
+        extra={"evaluation": {"matched_count": 0}, "truth_objects": []},
+    )
+    recorder.close()
+
+    lines = (recorder.dir / "bev" / "samples.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    payload = json.loads(lines[0])
+    assert payload["status"] == "complete"
+    assert payload["evaluation"]["matched_count"] == 0
+    assert len(payload["images"]) == 2
+    for image in payload["images"]:
+        assert image["queued"] is True
+        assert (recorder.dir / image["image_file"]).is_file()
+    assert recorder.image_stats["dropped"] == 0
