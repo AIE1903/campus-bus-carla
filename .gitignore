@@ -26,3 +26,10 @@ desktop.ini
 
 dist/
 
+
+# 大二进制资产不进 git（方案 B：资产走 release，仓库只留 assets/manifest.json）
+Unreal/**/*.uasset
+Unreal/**/*.umap
+Unreal/**/*.uexp
+Unreal/**/*.ubulk
+uv.lock
