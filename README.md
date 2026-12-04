@@ -17,6 +17,15 @@
 
 已发布适用于 **CARLA 0.9.16 Windows 打包版**的下园地图包。可以用现有的官方打包版查看场景，或试跑从 Road 16 到 Road 10 的四站单程。[下载安装和试跑说明](docs/UNDERGARDEN_WINDOWS.md)
 
+## 校巴资产（不进 git）
+
+12 米校巴的 UE 资产**不放在仓库里**（方案 B）。唯一来源是 release：
+
+- 清单：`assets/manifest.json`（包名、sha256、100 个文件的逐个 hash）
+- 下载：<https://github.com/AIE1903/campus-bus-carla/releases/tag/v1.1.1-campusbus-windows>
+- 安装：`release/Install-CampusBus.ps1 -CarlaRoot C:\carla`
+- 从 FBX 重建：`docs/carla-build-chain.md`
+
 ## 快速开始
 
 > 第一次部署、或者要交给别人 / 别的 agent 执行，请看

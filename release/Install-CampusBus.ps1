@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory)][string]$CarlaRoot
 )
 
@@ -61,7 +61,14 @@ foreach ($path in @($mesh, $bp, $factory)) {
     }
 }
 Write-Host ''
-Write-Host '校巴已安装。启动 CARLA 后用 Python 客户端确认：'
-Write-Host '  python -c "import carla; w=carla.Client(\"127.0.0.1\",2000).get_world(); print(len(w.get_blueprint_library().filter(\"vehicle.*\")), \"vehicle.aie1903.campusbus\" in [b.id for b in w.get_blueprint_library().filter(\"vehicle.*\")])"'
+Write-Host '校巴已安装。'
+Write-Host ''
+Write-Host '确认方式（把下面四行存成 check.py 后执行）：'
+Write-Host '  import carla'
+Write-Host '  c = carla.Client("127.0.0.1", 2000); c.set_timeout(60)'
+Write-Host '  ids = [b.id for b in c.get_world().get_blueprint_library().filter("vehicle.*")]'
+Write-Host '  print(len(ids), "vehicle.aie1903.campusbus" in ids)'
+Write-Host ''
+Write-Host '期望输出：42 True'
 Write-Host ''
 Write-Host '要恢复官方 VehicleFactory：把 VehicleFactory.bak-*.uasset/.uexp 改回 VehicleFactory.uasset/.uexp。'
