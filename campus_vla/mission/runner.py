@@ -87,6 +87,10 @@ def run_mission_session(
     pause_at_m: Optional[float] = None,
     resume_after_s: Optional[float] = None,
     rule: Optional[MissionRule] = None,
+    routes: Any = None,
+    stations: Any = None,
+    route_generator: Any = None,
+    route_follower: Any = None,
 ) -> Dict[str, Any]:
     """跑一次任务会话；返回 ``mission`` 总结和底层 ``loop`` 统计。"""
     if max_plan_s <= 0.0:
@@ -111,6 +115,10 @@ def run_mission_session(
         mission_id,
         rule=rule or MissionRule(),
         on_event=on_event,
+        routes=routes,
+        stations=stations,
+        route_generator=route_generator,
+        route_follower=route_follower,
     )
 
     # 1) 规划前先 hold 一帧，拿到带观测身份的当前图；车辆不动。
@@ -124,6 +132,11 @@ def run_mission_session(
         "mission_id": mission_id,
         "mission_state": MissionState.WAITING_FOR_PLAN.value,
     })
+    allowed_skills = ["go_forward", "stop"]
+    if routes is not None:
+        allowed_skills.append("follow_route")
+    if routes is not None and stations is not None:
+        allowed_skills.append("stop_at_station")
     request = MissionRequest(
         mission_id=mission_id,
         instruction=instruction,
@@ -133,6 +146,9 @@ def run_mission_session(
         route_progress_m=float(pre.progress_m),
         speed_mps=float(pre.speed_mps),
         state=MissionState.WAITING_FOR_PLAN,
+        allowed_skills=tuple(allowed_skills),
+        route_ids=tuple(routes.ids()) if routes is not None else (),
+        station_ids=tuple(stations.ids()) if stations is not None else (),
         min_distance_m=parser.min_distance_m,
         max_distance_m=parser.max_distance_m,
     )
@@ -336,6 +352,7 @@ def run_mission_session(
                     validated,
                     start_progress_m=request.route_progress_m,
                     now_s=float(env.world_time),
+                    ego_state=getattr(pre, "ego_state", None),
                 )
             except Exception as exc:  # noqa: BLE001 - 状态机异常也必须停车留痕
                 planning_error = (
@@ -534,6 +551,11 @@ def run_mission_session(
         "target_progress_m": snapshot.target_progress_m,
         "final_progress_m": snapshot.current_progress_m,
         "remaining_m": snapshot.remaining_m,
+        "route_state": snapshot.route_state,
+        "route_target": snapshot.route_target,
+        "route_leg_index": snapshot.route_leg_index,
+        "route_dwell_left_s": snapshot.route_dwell_left_s,
+        "route_history": executor.route_history,
         "goal_reached_at": snapshot.goal_reached_at,
         "standstill_started_at": snapshot.standstill_started_at,
         "succeeded_at": snapshot.succeeded_at,

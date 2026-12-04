@@ -385,3 +385,8 @@ def test_follower_does_not_stop_a_lookahead_early_at_the_end() -> None:
     assert action.throttle > 0.0
     assert action.meta["speed_target_s_m"] == pytest.approx(35.0)
     assert action.meta["target_s_m"] == pytest.approx(40.0)
+
+    near_end = follower.compute(trajectory, _Ego(38.0, 0.0, speed=0.0))
+    assert near_end.brake == 0.0
+    assert near_end.throttle > 0.0
+    assert near_end.meta["speed_target_s_m"] == pytest.approx(38.0)

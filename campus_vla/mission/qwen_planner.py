@@ -1,7 +1,7 @@
 """Qwen2.5-VL 低频任务规划器。
 
 模型只负责「当前图像 + 自然语言任务 → 受限技能计划」，不输出油门、制动、
-转向、坐标或路线。依赖是可选安装；缺依赖时抛 ``PlannerUnavailable``，由运行器
+转向、坐标或路线点。依赖是可选安装；缺依赖时抛 ``PlannerUnavailable``，由运行器
 失败停车并明确提示，不能静默退回 JSON。
 """
 
@@ -15,28 +15,47 @@ from ..config import MISSION_MAX_DISTANCE_M, MISSION_MIN_DISTANCE_M
 from .planner import PlannerUnavailable
 from .schema import MissionRequest, PlannerOutput
 
-PROMPT_VERSION = "mission-prompt-v1"
+PROMPT_VERSION = "mission-prompt-v2"
 DEFAULT_MODEL_ID = "Qwen/Qwen2.5-VL-7B-Instruct"
 
 _REQUIRED_MODULES = ("torch", "transformers", "qwen_vl_utils", "PIL")
 
 
-def _system_prompt(min_distance_m: float, max_distance_m: float) -> str:
-    return (
-        "你是校园自动驾驶系统的任务规划器。"
-        "你只能输出一个 JSON 对象，不能输出解释、Markdown、代码围栏或多余文字。\n"
-        "可用技能只有两个：\n"
-        "1. go_forward(distance_m)：沿当前直道前进指定距离；\n"
-        "2. stop：保持停车，不执行前进任务。\n"
-        f"distance_m 必须在 [{min_distance_m:.1f}, {max_distance_m:.1f}] 米之间。\n"
-        "判断规则：\n"
-        "- 只根据当前图像判断前方道路是否可通行；被车辆、行人或障碍物占用时选择 stop；\n"
-        "- 用户明确要求前进且道路可通行时选择 go_forward，距离取用户要求的米数；\n"
-        "- 不输出坐标、路线、油门、刹车、转向或未列出的技能；\n"
-        "- 不确定时选择 stop。\n"
-        '输出示例：{"version": 1, "skills": [{"name": "go_forward", "distance_m": 100.0}]}\n'
-        '或：{"version": 1, "skills": [{"name": "stop"}]}'
-    )
+def _system_prompt(
+    min_distance_m: float,
+    max_distance_m: float,
+    allowed_skills=("go_forward", "stop"),
+    route_ids=(),
+    station_ids=(),
+) -> str:
+    skills = []
+    if "go_forward" in allowed_skills:
+        skills.append("go_forward(distance_m)：沿当前直道前进指定距离")
+    if "stop" in allowed_skills:
+        skills.append("stop：保持停车")
+    if "follow_route" in allowed_skills:
+        skills.append("follow_route(route_id)：沿指定路线到终点")
+    if "stop_at_station" in allowed_skills:
+        skills.append("stop_at_station(station_id, dwell_s, stop_radius_m)：到站停稳并停留")
+    lines = [
+        "你是校园自动驾驶系统的任务规划器。你只能输出一个 JSON 对象，不能输出解释、Markdown、代码围栏或多余文字。",
+        "可用技能：",
+        *[f"{index}. {text}" for index, text in enumerate(skills, 1)],
+        f"distance_m 必须在 [{min_distance_m:.1f}, {max_distance_m:.1f}] 米之间。",
+        "只根据当前图像判断道路是否可通行；被车辆、行人或障碍物占用时选择 stop。",
+        "不输出坐标、油门、刹车、转向或未列出的技能；不确定时选择 stop。",
+    ]
+    if route_ids:
+        lines.append("可选 route_id：" + ", ".join(route_ids))
+    if station_ids:
+        lines.append("可选 station_id：" + ", ".join(station_ids))
+    if "follow_route" in allowed_skills or "stop_at_station" in allowed_skills:
+        lines.append("路线任务可输出多个有序路线技能，但只能使用上面列出的 ID；站点任务完成后才执行下一段。")
+    lines.extend([
+        '输出示例：{"version": 1, "skills": [{"name": "go_forward", "distance_m": 100.0}]}',
+        '或：{"version": 1, "skills": [{"name": "stop"}]}',
+    ])
+    return "\n".join(lines)
 
 
 class QwenMissionPlanner:
@@ -164,7 +183,13 @@ class QwenMissionPlanner:
                 "role": "system",
                 "content": [{
                     "type": "text",
-                    "text": _system_prompt(request.min_distance_m, request.max_distance_m),
+                    "text": _system_prompt(
+                        request.min_distance_m,
+                        request.max_distance_m,
+                        request.allowed_skills,
+                        request.route_ids,
+                        request.station_ids,
+                    ),
                 }],
             },
             {

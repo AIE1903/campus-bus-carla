@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "skills": [
+    {
+      "name": "stop_at_station",
+      "station_id": "synthetic_stop_30",
+      "dwell_s": 2.0,
+      "stop_radius_m": 5.0
+    },
+    {
+      "name": "stop_at_station",
+      "station_id": "synthetic_stop_60",
+      "dwell_s": 2.0,
+      "stop_radius_m": 5.0
+    },
+    {
+      "name": "follow_route",
+      "route_id": "synthetic_straight_100"
+    }
+  ]
+}

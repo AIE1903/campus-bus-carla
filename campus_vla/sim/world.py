@@ -28,6 +28,7 @@ from ..bev.rig import (
     placeholder_specs,
     validate_rig,
 )
+from .ego_state import EgoState, ego_state_from_actor
 from ..config import (
     CAMERA_BACK_FROM_FRONT_M,
     CAMERA_FOV,
@@ -76,6 +77,8 @@ class TickResult:
     collision: bool
     #: 沿起始朝向走过的距离（米），用于判断任务完成
     progress_m: float
+    #: 可选真实自车位姿；路线跟随使用，旧 FakeEnv 无需提供
+    ego_state: Optional[EgoState] = None
 
 
 class CarlaEnv:
@@ -484,8 +487,10 @@ class CarlaEnv:
             truth_lateral is not None and abs(truth_lateral) <= CORRIDOR_HALF_WIDTH_M
         )
 
+        snapshot = self.world.get_snapshot()
+        timestamp = float(snapshot.timestamp.elapsed_seconds)
         return TickResult(
-            timestamp=self.world_time,
+            timestamp=timestamp,
             frame=self._next_image(),
             speed_mps=self.speed_mps,
             truth_distance_m=truth_distance,
@@ -493,6 +498,11 @@ class CarlaEnv:
             truth_in_corridor=truth_in_corridor,
             collision=self._collided,
             progress_m=self.progress_m,
+            ego_state=ego_state_from_actor(
+                self._ego,
+                frame=int(snapshot.frame),
+                timestamp=timestamp,
+            ),
         )
 
     # ------------------------------------------------------------ 真值

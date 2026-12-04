@@ -1,6 +1,6 @@
 # 自车轨迹：`EgoTrajectory`、路线生成与纯追踪跟随
 
-> **状态：离线实现＋合成用例通过；未在 CARLA 中跑过，也未接 Recorder／metrics。**
+> **状态：离线实现＋合成及平面 FakeEnv 用例通过；已通过任务运行器接入 Recorder，未在真实 CARLA 中跑过，真实 metrics 尚未验收。**
 > 第一版由 C 主责（11-27 会议、11-29 决定），不等待 BEV；Agent／VLA 后续复用同一接口。
 
 ## 1. 在链路里的位置
@@ -68,12 +68,11 @@ CarlaEnv.tick(Action)             既有执行层，本 PR 不改
 
 - 真实 CARLA 闭环：横向误差、到站停准、转向参数与悬挂都未测；
 - `steer` → 真实前轮转角的映射是**保守换算**（`max_steer_rad=0.6`），不是标定值；
-- 未接 `Recorder`（没有 `trajectory.jsonl`）、未接 `metrics`（没有横向误差指标）；
+- 任务运行器已把轨迹／跟随器版本和逐帧横向误差写入 `meta.json`／`frames.jsonl`；独立 `trajectory.jsonl` 和真实 CARLA 横向误差汇总仍未完成；
 - 12 m 校巴的轴距 5.273 m 已写进默认值，但未在车上验证。
 
 ## 6. 下一步
 
-- 路线／车站技能：`follow_route(route_id)`、`stop_at_station(station_id)` 与版本化 registry，
-  进度统一为**沿路线弧长投影**（与 C4 口径一致）；
-- 把轨迹与跟随器的配置版本写进 `meta.json`／`frames.jsonl`，让重放能判定「同代码同参数」；
-- 官方图上跑真闭环，记录横向误差与完成度，校园图留到 Windows 运行者就位。
+- 路线／车站技能和版本化 registry 已接入，进度使用**沿路线弧长投影**，车辆累计里程另列；
+- 轨迹与跟随器的配置版本已写进 `meta.json`／`frames.jsonl`，默认跟随器配置版本为 `pure-pursuit-v2`；
+- 下一步在官方图跑真实闭环，记录横向误差与完成度，再做校园路线；当前不得把平面 FakeEnv 结果当成真实车辆参数标定。

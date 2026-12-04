@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sys
 import time
 from pathlib import Path
@@ -16,6 +17,14 @@ sys.path.insert(0, str(ROOT))
 from campus_vla.mission.planner import JsonMissionPlanner  # noqa: E402
 from campus_vla.mission.runner import run_mission_session  # noqa: E402
 from campus_vla.recorder import Recorder  # noqa: E402
+from campus_vla.traj import (  # noqa: E402
+    PurePursuitFollower,
+    Route,
+    RouteLibrary,
+    RouteTrajectoryGenerator,
+    Station,
+    StationLibrary,
+)
 from campus_vla.vla.base import Action  # noqa: E402
 
 
@@ -47,6 +56,56 @@ class FakeMissionEnv:
             truth_in_corridor=False,
             collision=False,
             progress_m=self.progress_m,
+        )
+
+    def close(self) -> None:
+        pass
+
+
+class PlanarMissionEnv:
+    camera_height_m = 3.56
+    camera_pitch_deg = -19.0
+
+    def __init__(self) -> None:
+        self.world_time = 0.0
+        self.progress_m = 0.0
+        self.speed_mps = 0.0
+        self.x = 0.0
+        self.y = 0.0
+        self.yaw = 0.0
+        self.applied = []
+
+    def _ego_state(self):
+        return SimpleNamespace(
+            x=self.x,
+            y=self.y,
+            yaw=self.yaw,
+            speed_mps=self.speed_mps,
+        )
+
+    def tick(self, action: Action):
+        dt = 0.05
+        accel = float(action.throttle) * 3.0 - float(action.brake) * 6.0
+        self.speed_mps = max(0.0, self.speed_mps + accel * dt)
+        yaw_rate = self.speed_mps / 2.5 * math.tan(float(action.steer) * 0.8)
+        self.yaw = (self.yaw + math.degrees(yaw_rate * dt) + 180.0) % 360.0 - 180.0
+        distance = self.speed_mps * dt
+        self.x += distance * math.cos(math.radians(self.yaw))
+        self.y += distance * math.sin(math.radians(self.yaw))
+        self.progress_m += distance
+        self.world_time += dt
+        self.applied.append(action)
+        time.sleep(0.001)
+        return SimpleNamespace(
+            timestamp=self.world_time,
+            frame=np.zeros((8, 8, 3), dtype=np.uint8),
+            speed_mps=self.speed_mps,
+            truth_distance_m=None,
+            truth_target=None,
+            truth_in_corridor=False,
+            collision=False,
+            progress_m=self.progress_m,
+            ego_state=self._ego_state(),
         )
 
     def close(self) -> None:
@@ -440,3 +499,124 @@ def test_pause_at_distance_then_resume_keeps_original_target(tmp_path: Path) -> 
         frame["observation_timestamp"] >= resume["timestamp"]
         for frame in post_resume_inference
     )
+
+
+def _route_mission_files(tmp_path: Path):
+    routes = RouteLibrary(
+        [Route(
+            route_id="synthetic_curve",
+            version="v1",
+            points=((0.0, 0.0), (20.0, 0.0), (40.0, 5.0), (60.0, 5.0), (80.0, 5.0)),
+            source="synthetic_test",
+        )]
+    )
+    stations = StationLibrary(
+        [
+            Station(station_id="stop_20", route_id="synthetic_curve", s_m=20.0, dwell_s=0.2),
+            Station(station_id="stop_60", route_id="synthetic_curve", s_m=60.0, dwell_s=0.2),
+        ],
+        routes,
+    )
+    plan = tmp_path / "route_plan.json"
+    plan.write_text(json.dumps({
+        "version": 1,
+        "skills": [
+            {"name": "stop_at_station", "station_id": "stop_20", "dwell_s": 0.2},
+            {"name": "stop_at_station", "station_id": "stop_60", "dwell_s": 0.2},
+            {"name": "follow_route", "route_id": "synthetic_curve"},
+        ],
+    }), encoding="utf-8")
+    return routes, stations, plan
+
+
+def test_route_plan_runs_through_executor_adapter_and_multiple_stops(tmp_path: Path) -> None:
+    routes, stations, plan = _route_mission_files(tmp_path)
+    env = PlanarMissionEnv()
+    recorder = Recorder(
+        run_id="route_mission",
+        out_root=tmp_path,
+        scenario="synthetic_curve",
+        image_every_n=10_000,
+    )
+    try:
+        result = run_mission_session(
+            env=env,
+            runtime=FakeRuntime(),
+            planner=JsonMissionPlanner(plan),
+            obstacle_adapter=StubObstacle(),
+            recorder=recorder,
+            instruction="依次停靠两站，然后沿路线到终点",
+            mission_id="m-route",
+            max_plan_s=5.0,
+            max_duration_s=150.0,
+            post_failure_hold_s=0.3,
+            max_inference_s=10.0,
+            max_observation_age_s=10.0,
+            routes=routes,
+            stations=stations,
+            route_generator=RouteTrajectoryGenerator(cruise_speed_mps=4.0),
+            route_follower=PurePursuitFollower(
+                lookahead_m=4.0,
+                min_lookahead_m=2.0,
+                max_lookahead_m=10.0,
+                wheelbase_m=2.5,
+                max_steer_rad=0.8,
+            ),
+        )
+    finally:
+        recorder.close()
+
+    mission = result["mission"]
+    assert mission["outcome"] == "succeeded", mission
+    assert len(mission["route_history"]) == 3
+    assert [item["target"] for item in mission["route_history"]] == [
+        "station:stop_20", "station:stop_60", "route:synthetic_curve"
+    ]
+    assert [item["leg_index"] for item in mission["route_history"]] == [0, 1, 2]
+    assert any(abs(action.steer) > 0.01 for action in env.applied)
+
+    frames = [
+        json.loads(line)
+        for line in (recorder.dir / "frames.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert any(frame["route_state"] == "dwelling" for frame in frames)
+    assert any(frame["steer_authority"] == "route_follower" for frame in frames)
+    assert any(abs(frame["lateral_m"] or 0.0) > 0.0 for frame in frames)
+    events = [
+        json.loads(line)
+        for line in (recorder.dir / "missions.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert len([row for row in events if row["event"] == "route_leg_finished"]) == 3
+    assert any(
+        row["event"] == "state_transition" and row.get("to_state") == "SUCCEEDED"
+        for row in events
+    )
+
+
+def test_route_plan_without_ego_state_fails_stopped(tmp_path: Path) -> None:
+    routes, stations, plan = _route_mission_files(tmp_path)
+    env = FakeMissionEnv()
+    recorder = Recorder(
+        run_id="route_no_pose",
+        out_root=tmp_path,
+        scenario="synthetic_curve",
+        image_every_n=10_000,
+    )
+    try:
+        result = run_mission_session(
+            env=env,
+            planner=JsonMissionPlanner(plan),
+            obstacle_adapter=StubObstacle(),
+            recorder=recorder,
+            instruction="route",
+            mission_id="m-no-pose",
+            max_duration_s=1.0,
+            post_failure_hold_s=0.1,
+            routes=routes,
+            stations=stations,
+        )
+    finally:
+        recorder.close()
+    assert result["mission"]["final_state"] == "FAILED"
+    assert "mission_state_error" in result["mission"]["plan_error"]
+    assert all(action.brake == 1.0 for action in env.applied)

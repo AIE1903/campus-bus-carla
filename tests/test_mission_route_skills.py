@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 
 import pytest
@@ -335,3 +336,38 @@ def test_actions_carry_record_fields() -> None:
     # 跟路线时没有站点，字段存在但为 None，便于下游按列读取。
     assert action.meta["station_remaining_m"] is None
     assert action.meta["skill_target"] == "route:straight"
+
+
+def test_parser_accepts_ordered_route_sequence_but_not_mixed_sequence() -> None:
+    payload = json.dumps({
+        "version": 1,
+        "skills": [
+            {"name": "stop_at_station", "station_id": "gate"},
+            {"name": "follow_route", "route_id": "straight"},
+        ],
+    })
+    parsed = MissionPlanParser().parse(payload)
+    assert [skill.name for skill in parsed.skills] == ["stop_at_station", "follow_route"]
+
+    mixed = json.dumps({
+        "version": 1,
+        "skills": [
+            {"name": "go_forward", "distance_m": 10.0},
+            {"name": "follow_route", "route_id": "straight"},
+        ],
+    })
+    with pytest.raises(PlanParseError) as excinfo:
+        MissionPlanParser().parse(mixed)
+    assert excinfo.value.code == "multiple_skills"
+
+
+def test_projection_at_endpoint_does_not_count_overshoot_as_arrival() -> None:
+    routes, stations, _ = _libs(
+        [Station(station_id="gate", route_id="straight", s_m=20.0)]
+    )
+    spec = resolve_spec(_Skill("stop_at_station", station_id="gate"), routes, stations)
+    controller = RouteSkillController(spec)
+    controller.start(_Ego(0.0))
+
+    with pytest.raises(RouteSkillError, match="冲过目标"):
+        controller.step(_Ego(30.0), speed_mps=0.0, now_s=1.0)

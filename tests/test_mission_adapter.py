@@ -10,10 +10,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from campus_vla.mission.adapter import MissionAdapter
+from campus_vla.mission.composer import compose_actions
 from campus_vla.mission.executor import MissionExecutor
 from campus_vla.mission.schema import (
     MissionPlanParser,
     MissionRequest,
+    MissionState,
     MissionValidator,
     PlannerOutput,
 )
@@ -160,3 +162,27 @@ def test_missing_progress_raises_contract_error() -> None:
         assert "route_progress_m" in str(exc)
     else:
         raise AssertionError("缺少 route_progress_m 时必须显式失败")
+
+
+def test_route_steering_survives_obstacle_stop_without_second_authority() -> None:
+    action, diagnostics = compose_actions(
+        Action(throttle=0.2, steer=0.4, intent="CRUISE"),
+        Action(brake=1.0, intent="STOP"),
+        MissionState.EXECUTING,
+        allow_mission_steer=True,
+    )
+    assert action.intent == "STOP"
+    assert action.brake == 1.0
+    assert action.steer == 0.4
+    assert diagnostics["unsupported_steer"] is False
+    assert diagnostics["steer_authority"] == "route_follower"
+
+    action, diagnostics = compose_actions(
+        Action(throttle=0.2, steer=0.4, intent="CRUISE"),
+        Action(steer=-0.2, intent="CRUISE"),
+        MissionState.EXECUTING,
+        allow_mission_steer=True,
+    )
+    assert action.intent == "STOP"
+    assert action.steer == 0.0
+    assert diagnostics["unsupported_steer"] is True

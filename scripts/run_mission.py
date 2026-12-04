@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -40,6 +41,12 @@ from campus_vla.mission.rule import MissionRule  # noqa: E402
 from campus_vla.mission.runner import generate_mission_id, run_mission_session  # noqa: E402
 from campus_vla.recorder import Recorder  # noqa: E402
 from campus_vla.run_info import git_state  # noqa: E402
+from campus_vla.traj import (  # noqa: E402
+    PurePursuitFollower,
+    RouteLibrary,
+    RouteTrajectoryGenerator,
+    StationLibrary,
+)
 from campus_vla.vla.registry import available, build  # noqa: E402
 
 
@@ -63,6 +70,36 @@ def _build_planner(args):
     )
 
 
+def _load_json(path_text):
+    path = Path(path_text)
+    raw = path.read_bytes()
+    return json.loads(raw.decode("utf-8")), {
+        "path": str(path),
+        "sha256": hashlib.sha256(raw).hexdigest(),
+    }
+
+
+def _load_route_libraries(args):
+    if args.stations and not args.routes:
+        raise SystemExit("--stations 必须同时提供 --routes")
+    if args.require_verified_stations and not args.stations:
+        raise SystemExit("--require-verified-stations 必须同时提供 --stations")
+    routes = stations = None
+    provenance = {"routes": None, "stations": None}
+    try:
+        if args.routes:
+            data, provenance["routes"] = _load_json(args.routes)
+            routes = RouteLibrary.from_dict(data)
+        if args.stations:
+            data, provenance["stations"] = _load_json(args.stations)
+            if args.require_verified_stations:
+                data["require_verified"] = True
+            stations = StationLibrary.from_dict(data, routes)
+    except (OSError, UnicodeError, ValueError, TypeError, json.JSONDecodeError) as exc:
+        raise SystemExit(f"路线／站点库加载失败: {type(exc).__name__}: {exc}") from exc
+    return routes, stations, provenance
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="VLM 自然语言任务 Agent（受限技能）")
     parser.add_argument("--scenario", default="mission_free_100")
@@ -71,6 +108,10 @@ def main() -> int:
     parser.add_argument("--planner", choices=["json", "qwen"], default="json")
     parser.add_argument("--mission-file", default=None,
                         help="结构化计划文件（planner=json 必填）")
+    parser.add_argument("--routes", default=None, help="版本化路线库 JSON")
+    parser.add_argument("--stations", default=None, help="绑定路线库的站点库 JSON")
+    parser.add_argument("--require-verified-stations", action="store_true",
+                        help="拒绝 verified=false 的站点")
     parser.add_argument("--instruction", default=None,
                         help="自然语言任务（planner=qwen 必填）")
     parser.add_argument("--model", default="Qwen/Qwen2.5-VL-7B-Instruct")
@@ -98,6 +139,9 @@ def main() -> int:
     parser.add_argument("--resume-after-s", type=float, default=None,
                         help="受控测试钩子：暂停多少仿真秒后恢复")
     args = parser.parse_args()
+    routes, stations, route_files = _load_route_libraries(args)
+    route_generator = RouteTrajectoryGenerator()
+    route_follower = PurePursuitFollower()
 
     spec = scenarios.load(args.scenario)
     ego_cfg = spec.get("ego") or {}
@@ -131,6 +175,10 @@ def main() -> int:
             rule=rule,
             standstill_mps=MISSION_STANDSTILL_MPS,
             standstill_hold_s=MISSION_STANDSTILL_HOLD_S,
+            routes=routes,
+            stations=stations,
+            route_generator=route_generator,
+            route_follower=route_follower,
         ).describe()
         mission_config.update({
             "min_distance_m": MISSION_MIN_DISTANCE_M,
@@ -160,9 +208,14 @@ def main() -> int:
             "mission_file": args.mission_file,
             "render_mode": "no_render" if args.no_render else "rgb",
             "vehicle_dynamics_blueprint": str(env.ego.type_id),
-            # 首版尚未接路线/站点 registry，显式留空而不是假装已绑定。
             "route_id": None,
-            "station_ids": [],
+            "route_ids": list(routes.ids()) if routes is not None else [],
+            "station_ids": list(stations.ids()) if stations is not None else [],
+            "route_files": route_files,
+            "route_library": routes.describe() if routes is not None else None,
+            "station_library": stations.describe() if stations is not None else None,
+            "route_generator": route_generator.describe(),
+            "route_follower": route_follower.describe(),
             **git_state(),
             "python_version": sys.version.split()[0],
             "town": town,
@@ -196,7 +249,30 @@ def main() -> int:
                 pause_at_m=args.pause_at_m,
                 resume_after_s=args.resume_after_s,
                 rule=rule,
+                routes=routes,
+                stations=stations,
+                route_generator=route_generator,
+                route_follower=route_follower,
             )
+            executed = result["mission"].get("executed_plan") or {}
+            skills = (executed.get("plan") or {}).get("skills") or []
+            executed_stations = [
+                item["station_id"] for item in skills if item.get("name") == "stop_at_station"
+            ]
+            executed_routes = {
+                item["route_id"] for item in skills if item.get("name") == "follow_route"
+            }
+            if stations is not None:
+                executed_routes.update(
+                    stations.get(station_id).route_id for station_id in executed_stations
+                )
+            recorder.update_meta({
+                "route_id": (
+                    next(iter(executed_routes)) if len(executed_routes) == 1 else None
+                ),
+                "executed_route_ids": sorted(executed_routes),
+                "executed_station_ids": executed_stations,
+            })
 
         stats = {
             **result["loop"],

@@ -110,3 +110,18 @@ def test_qwen_missing_dependency_is_explicit(monkeypatch) -> None:
     with pytest.raises(PlannerUnavailable) as exc:
         planner.ensure_available()
     assert "requirements-qwen.txt" in str(exc.value)
+
+
+def test_qwen_prompt_only_offers_injected_route_and_station_ids() -> None:
+    prompt = _system_prompt(
+        1.0,
+        200.0,
+        ("go_forward", "stop", "follow_route", "stop_at_station"),
+        ("campus_loop",),
+        ("gate", "library"),
+    )
+    assert "follow_route" in prompt
+    assert "stop_at_station" in prompt
+    assert "campus_loop" in prompt
+    assert "gate, library" in prompt
+    assert "不输出坐标" in prompt

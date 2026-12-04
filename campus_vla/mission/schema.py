@@ -4,6 +4,7 @@
 
     {"version": 1, "skills": [{"name": "go_forward", "distance_m": 100.0}]}
     {"version": 1, "skills": [{"name": "stop"}]}
+    {"version": 1, "skills": [{"name": "stop_at_station", "station_id": "gate"}, {"name": "follow_route", "route_id": "campus"}]}
 
 ``mission_id / plan_id / revision`` 由运行器分配，不允许出现在载荷里。解析器
 只接受整段文本（可去最外层代码围栏），不从散文里截取看似 JSON 的子串；重复键、
@@ -141,6 +142,8 @@ class MissionRequest:
     state: MissionState = MissionState.WAITING_FOR_PLAN
     recent_events: Tuple[str, ...] = ()
     allowed_skills: Tuple[str, ...] = ("go_forward", "stop")
+    route_ids: Tuple[str, ...] = ()
+    station_ids: Tuple[str, ...] = ()
     min_distance_m: float = MISSION_MIN_DISTANCE_M
     max_distance_m: float = MISSION_MAX_DISTANCE_M
 
@@ -294,8 +297,22 @@ class MissionPlanParser:
         if not isinstance(skills, list) or not skills:
             raise PlanParseError("empty_skills", "skills 必须是非空列表")
         if len(skills) != 1:
-            # 首版只允许单技能；多技能不是截断执行，而是明确拒绝。
-            raise PlanParseError("multiple_skills", "首版只允许一个技能")
+            if not all(
+                isinstance(item, dict) and item.get("name") in ROUTE_SKILLS
+                for item in skills
+            ):
+                raise PlanParseError(
+                    "multiple_skills",
+                    "go_forward/stop 保持单技能；多技能计划只允许有序路线技能",
+                )
+            parsed = [
+                self._validate_payload({"version": version, "skills": [item]})
+                for item in skills
+            ]
+            return ParsedMissionPlan(
+                version=1,
+                skills=tuple(item.skills[0] for item in parsed),
+            )
 
         item = skills[0]
         if not isinstance(item, dict):
@@ -431,6 +448,17 @@ class MissionValidator:
                         "distance_out_of_range",
                         f"distance_m={skill.distance_m} 不在任务允许范围",
                     )
+            if skill.name == "follow_route" and skill.route_id not in request.route_ids:
+                raise PlanParseError(
+                    "unknown_route", f"路线 {skill.route_id!r} 不在当前路线库"
+                )
+            if (
+                skill.name == "stop_at_station"
+                and skill.station_id not in request.station_ids
+            ):
+                raise PlanParseError(
+                    "unknown_station", f"站点 {skill.station_id!r} 不在当前站点库"
+                )
 
         return ValidatedMissionPlan(
             mission_id=mission_id,

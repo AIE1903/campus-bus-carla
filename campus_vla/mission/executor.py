@@ -16,9 +16,17 @@ from ..config import (
     MISSION_STANDSTILL_HOLD_S,
     MISSION_STANDSTILL_MPS,
 )
+from ..traj import (
+    PurePursuitFollower,
+    RouteLibrary,
+    RouteTrajectoryGenerator,
+    StationLibrary,
+)
 from ..vla.base import Action
+from .route_skills import RouteSkillError, RouteSkillSequence, RouteSkillStatus, resolve_spec
 from .rule import MissionRule
 from .schema import (
+    ROUTE_SKILLS,
     TERMINAL_STATES,
     MissionState,
     ValidatedMissionPlan,
@@ -42,6 +50,7 @@ class MissionFeedback:
     observation_id: str
     observation_timestamp: float
     obstacle_action: Action
+    ego_state: Optional[Any] = None
 
 
 @dataclass(frozen=True)
@@ -64,6 +73,10 @@ class MissionSnapshot:
     stop_reason: Optional[str]
     failure_reason: Optional[str]
     last_observation_id: Optional[str]
+    route_state: Optional[str] = None
+    route_target: Optional[str] = None
+    route_leg_index: Optional[int] = None
+    route_dwell_left_s: Optional[float] = None
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -83,6 +96,10 @@ class MissionSnapshot:
             "stop_reason": self.stop_reason,
             "failure_reason": self.failure_reason,
             "last_observation_id": self.last_observation_id,
+            "route_state": self.route_state,
+            "route_target": self.route_target,
+            "route_leg_index": self.route_leg_index,
+            "route_dwell_left_s": self.route_dwell_left_s,
         }
 
 
@@ -105,6 +122,10 @@ class MissionExecutor:
         standstill_mps: float = MISSION_STANDSTILL_MPS,
         standstill_hold_s: float = MISSION_STANDSTILL_HOLD_S,
         on_event: Optional[EventCallback] = None,
+        routes: Optional[RouteLibrary] = None,
+        stations: Optional[StationLibrary] = None,
+        route_generator: Optional[RouteTrajectoryGenerator] = None,
+        route_follower: Optional[PurePursuitFollower] = None,
     ) -> None:
         if not mission_id or not isinstance(mission_id, str):
             raise ValueError("mission_id 必须是非空字符串")
@@ -118,6 +139,10 @@ class MissionExecutor:
         self.standstill_mps = float(standstill_mps)
         self.standstill_hold_s = float(standstill_hold_s)
         self._on_event = on_event
+        self.routes = routes
+        self.stations = stations
+        self.route_generator = route_generator or RouteTrajectoryGenerator()
+        self.route_follower = route_follower or PurePursuitFollower()
 
         # RLock：update() 在持有状态锁时也会发出少量状态事件；回调只写记录，
         # 不会反向调用执行器，但用可重入锁避免以后加回调时死锁。
@@ -140,6 +165,9 @@ class MissionExecutor:
         self._stop_reason: Optional[str] = None
         self._failure_reason: Optional[str] = None
         self._resume_state: Optional[MissionState] = None
+        self._route_sequence: Optional[RouteSkillSequence] = None
+        self._route_status: Optional[RouteSkillStatus] = None
+        self._route_legs_recorded = 0
         self._events: List[Dict[str, Any]] = []
 
     # ------------------------------------------------------------ 只读状态
@@ -158,6 +186,20 @@ class MissionExecutor:
     def revision(self) -> int:
         with self._lock:
             return self._revision
+
+    @property
+    def route_active(self) -> bool:
+        return self._route_sequence is not None
+
+    @property
+    def route_status(self) -> Optional[RouteSkillStatus]:
+        return self._route_status
+
+    @property
+    def route_history(self) -> List[Dict[str, Any]]:
+        if self._route_sequence is None:
+            return []
+        return self._route_sequence.history()
 
     @property
     def is_terminal(self) -> bool:
@@ -191,6 +233,12 @@ class MissionExecutor:
                 stop_reason=self._stop_reason,
                 failure_reason=self._failure_reason,
                 last_observation_id=self._last_observation_id,
+                route_state=self._route_status.state if self._route_status else None,
+                route_target=self._route_status.target if self._route_status else None,
+                route_leg_index=self._route_status.leg_index if self._route_status else None,
+                route_dwell_left_s=(
+                    self._route_status.dwell_left_s if self._route_status else None
+                ),
             )
 
     # ------------------------------------------------------------ 计划与命令
@@ -201,6 +249,7 @@ class MissionExecutor:
         *,
         start_progress_m: float,
         now_s: float,
+        ego_state: Optional[Any] = None,
     ) -> None:
         """接受计划并锁存任务起点；失败抛 ``MissionStateError``。"""
         if not math.isfinite(float(start_progress_m)) or not math.isfinite(float(now_s)):
@@ -213,8 +262,12 @@ class MissionExecutor:
                 raise MissionStateError("计划 mission_id 与执行器不一致")
             if plan.revision < 1:
                 raise MissionStateError("计划 revision 必须为正整数")
-            if len(plan.skills) != 1:
-                raise MissionStateError("首版只接受一个技能")
+            if not plan.skills:
+                raise MissionStateError("任务计划不能为空")
+            if len(plan.skills) != 1 and any(
+                item.name not in ROUTE_SKILLS for item in plan.skills
+            ):
+                raise MissionStateError("多技能计划只允许有序路线技能")
             skill = plan.skills[0]
             if self._target_progress_m is not None:
                 raise MissionStateError("任务目标已经锁存，不能用新计划重加距离")
@@ -223,7 +276,54 @@ class MissionExecutor:
             self._revision = int(plan.revision)
             self._start_progress_m = float(start_progress_m)
             self._current_progress_m = float(start_progress_m)
-            if skill.name == "go_forward":
+            if skill.name in ROUTE_SKILLS:
+                if self.routes is None or ego_state is None:
+                    raise MissionStateError("路线任务需要路线库和预规划帧 ego_state")
+                try:
+                    specs = [
+                        resolve_spec(item, self.routes, self.stations)
+                        for item in plan.skills
+                    ]
+                    route_ids = {spec.route.route_id for spec in specs}
+                    if len(route_ids) != 1:
+                        raise MissionStateError("首版路线任务不支持隐式跨路线拼接")
+                    sequence = RouteSkillSequence(
+                        specs,
+                        generator=self.route_generator,
+                        follower=self.route_follower,
+                    )
+                    sequence.start(ego_state)
+                except (RouteSkillError, KeyError, ValueError) as exc:
+                    raise MissionStateError(f"路线计划不可执行: {exc}") from exc
+                route = specs[0].route
+                self._route_sequence = sequence
+                self._start_progress_m = route.project(
+                    float(getattr(ego_state, "x")), float(getattr(ego_state, "y"))
+                )[0]
+                self._current_progress_m = self._start_progress_m
+                final = specs[-1]
+                self._target_progress_m = (
+                    float(final.station_s_m)
+                    if final.kind == "stop_at_station"
+                    else float(route.length_m)
+                )
+                self._state = MissionState.READY
+                events.append(self._event(
+                    "plan_latched",
+                    now_s,
+                    start_progress_m=self._start_progress_m,
+                    target_progress_m=self._target_progress_m,
+                    skills=[item.as_dict() for item in plan.skills],
+                    route_id=route.route_id,
+                ))
+                events.append(self._event(
+                    "state_transition",
+                    now_s,
+                    from_state=MissionState.WAITING_FOR_PLAN.value,
+                    to_state=self._state.value,
+                    reason="plan_ready",
+                ))
+            elif len(plan.skills) == 1 and skill.name == "go_forward":
                 assert skill.distance_m is not None
                 self._target_progress_m = float(start_progress_m) + float(skill.distance_m)
                 self._state = MissionState.READY
@@ -241,7 +341,7 @@ class MissionExecutor:
                     to_state=self._state.value,
                     reason="plan_ready",
                 ))
-            elif skill.name == "stop":
+            elif len(plan.skills) == 1 and skill.name == "stop":
                 self._target_progress_m = None
                 self._state = MissionState.STOPPING
                 self._stop_reason = "task_requested_stop"
@@ -259,7 +359,7 @@ class MissionExecutor:
                     to_state=self._state.value,
                     reason="stop_skill",
                 ))
-            else:  # 解析器已保证不会到这里
+            else:
                 raise MissionStateError(f"未知技能 {skill.name!r}")
         self._emit_all(events)
 
@@ -384,7 +484,8 @@ class MissionExecutor:
                 return action
 
             self._last_timestamp = float(feedback.timestamp)
-            self._current_progress_m = float(feedback.route_progress_m)
+            if not self.route_active:
+                self._current_progress_m = float(feedback.route_progress_m)
             self._speed_mps = float(feedback.speed_mps)
             self._last_observation_id = feedback.observation_id
             self._last_obstacle_blocks = _obstacle_blocks(feedback.obstacle_action)
@@ -430,6 +531,75 @@ class MissionExecutor:
                 ))
 
             if self._state == MissionState.EXECUTING:
+                if self.route_active:
+                    if self._last_obstacle_blocks:
+                        previous = self._state
+                        self._state = MissionState.BLOCKED
+                        self._stop_reason = "obstacle_stop"
+                        events.append(self._event(
+                            "state_transition", feedback.timestamp,
+                            from_state=previous.value, to_state=self._state.value,
+                            reason="obstacle_stop",
+                        ))
+                        self._emit_all(events)
+                        return action
+                    if feedback.ego_state is None:
+                        self._state = MissionState.FAILED
+                        self._failure_reason = "missing_ego_state"
+                        self._stop_reason = "missing_ego_state"
+                        events.append(self._event(
+                            "state_transition", feedback.timestamp,
+                            from_state=MissionState.EXECUTING.value,
+                            to_state=self._state.value,
+                            reason="missing_ego_state",
+                        ))
+                        self._emit_all(events)
+                        return action
+                    assert self._route_sequence is not None
+                    try:
+                        action, status = self._route_sequence.step(
+                            feedback.ego_state,
+                            speed_mps=self._speed_mps,
+                            now_s=float(feedback.timestamp),
+                        )
+                    except (RouteSkillError, TypeError, ValueError) as exc:
+                        self._state = MissionState.FAILED
+                        self._failure_reason = "route_skill_error"
+                        self._stop_reason = "route_skill_error"
+                        events.append(self._event(
+                            "state_transition", feedback.timestamp,
+                            from_state=MissionState.EXECUTING.value,
+                            to_state=self._state.value,
+                            reason="route_skill_error",
+                            error=f"{type(exc).__name__}: {exc}",
+                        ))
+                        self._emit_all(events)
+                        return _stop_action()
+                    self._route_status = status
+                    self._current_progress_m = float(status.progress_m)
+                    history = self._route_sequence.history()
+                    for record in history[self._route_legs_recorded:]:
+                        events.append(self._event(
+                            "route_leg_finished",
+                            feedback.timestamp,
+                            **record,
+                        ))
+                    self._route_legs_recorded = len(history)
+                    if self._route_sequence.finished:
+                        previous = self._state
+                        self._state = MissionState.STOPPING
+                        self._goal_reached_at = float(feedback.timestamp)
+                        self._stop_reason = "goal_reached"
+                        events.append(self._event(
+                            "state_transition", feedback.timestamp,
+                            from_state=previous.value, to_state=self._state.value,
+                            reason="goal_reached",
+                            target_progress_m=self._target_progress_m,
+                            current_progress_m=self._current_progress_m,
+                        ))
+                    self._emit_all(events)
+                    return action
+
                 assert self._target_progress_m is not None
                 remaining = self._target_progress_m - self._current_progress_m
                 if remaining <= 0.0:
@@ -542,8 +712,14 @@ class MissionExecutor:
             },
             "standstill_mps": self.standstill_mps,
             "standstill_hold_s": self.standstill_hold_s,
+            "routes": self.routes.describe() if self.routes is not None else None,
+            "stations": self.stations.describe() if self.stations is not None else None,
+            "route_generator": self.route_generator.describe(),
+            "route_follower": self.route_follower.describe(),
         }
 
 
 #: 供测试和外部检查使用：允许的技能集合。
-SUPPORTED_MISSION_SKILLS: Tuple[str, ...] = tuple(sorted({"go_forward", "stop"}))
+SUPPORTED_MISSION_SKILLS: Tuple[str, ...] = tuple(
+    sorted({"go_forward", "stop", *ROUTE_SKILLS})
+)

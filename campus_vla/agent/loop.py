@@ -130,20 +130,24 @@ class AgentLoop:
         }
 
     def _observation(self, result: Any, observation_id: str) -> Observation:
+        extra = {
+            "observation_id": observation_id,
+            "truth_distance_m": result.truth_distance_m,
+            "truth_in_corridor": result.truth_in_corridor,
+            # 任务层的仿真定位反馈；直道前向投影，不是障碍物真值。
+            "route_progress_m": result.progress_m,
+            "camera_height_m": self.env.camera_height_m,
+            "camera_pitch_deg": self.env.camera_pitch_deg,
+        }
+        ego_state = getattr(result, "ego_state", None)
+        if ego_state is not None:
+            extra["ego_state"] = ego_state
         return Observation(
             timestamp=result.timestamp,
             frame=result.frame,
             speed_mps=result.speed_mps,
             instruction=self.instruction,
-            extra={
-                "observation_id": observation_id,
-                "truth_distance_m": result.truth_distance_m,
-                "truth_in_corridor": result.truth_in_corridor,
-                # 任务层的仿真定位反馈；直道前向投影，不是障碍物真值。
-                "route_progress_m": result.progress_m,
-                "camera_height_m": self.env.camera_height_m,
-                "camera_pitch_deg": self.env.camera_pitch_deg,
-            },
+            extra=extra,
         )
 
     def _record_event(self, event_type: str, **fields: Any) -> None:

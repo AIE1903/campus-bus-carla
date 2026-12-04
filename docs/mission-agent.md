@@ -22,11 +22,12 @@ MissionRule 任务动作 ＋ 现有 YOLO＋规则障碍动作 → 取更保守�
 现有 AgentLoop / hold-last / watchdog / Recorder → CARLA
 ```
 
-- 模型不输出油门、制动、转向、坐标或路线。
+- 模型不输出油门、制动、转向、坐标或路线点；路线技能只能引用运行器注入的 ID。
 - `go_forward`/`stop` 是任务技能；`pause/resume/abort` 是外部监督命令，模型不能生成 `resume`。
 - `--planner json` 是显式结构化对照/回退，run 会标成 `planner_type=json`、`realtime_vlm=false`；
   同一个 run 不会静默切换规划器。
-- 首版直道、单前视、单技能；不接多图历史、BEV、路线/车站和模型反馈重规划。
+- 直道任务保持单前视、单技能；路线任务已接有序 `follow_route`／`stop_at_station`、真实位姿反馈和 dwell 后起步，但目前只有平面 FakeEnv 端到端证据，真实 CARLA 路线仍待验收。
+- 多图历史、真实六路 BEV 和模型反馈重规划仍不在当前已验证路径中。
 
 ## 2. 计划 schema
 
@@ -35,6 +36,7 @@ MissionRule 任务动作 ＋ 现有 YOLO＋规则障碍动作 → 取更保守�
 ```json
 {"version": 1, "skills": [{"name": "go_forward", "distance_m": 100.0}]}
 {"version": 1, "skills": [{"name": "stop"}]}
+{"version": 1, "skills": [{"name": "stop_at_station", "station_id": "gate"}, {"name": "follow_route", "route_id": "campus_loop"}]}
 ```
 
 `mission_id` 由运行器生成，`plan_id = <mission_id>-p1`，`revision=1`；载荷里出现这些身份字段
@@ -43,7 +45,8 @@ MissionRule 任务动作 ＋ 现有 YOLO＋规则障碍动作 → 取更保守�
 严格解析规则：
 
 - 只允许去空白/BOM、去**整段**最外层代码围栏；围栏外的散文、多个围栏、JSON 前后多余内容拒绝。
-- 拒绝重复键、`NaN/Infinity`、未知字段、未知技能、空技能、首版多技能、布尔/字符串冒充距离。
+- 拒绝重复键、`NaN/Infinity`、未知字段、未知技能、空技能、直线／路线混合多技能、布尔/字符串冒充距离。
+- `go_forward`／`stop` 保持单技能；有序路线技能可串联，但只能引用运行器注入的 route/station ID，首版不隐式拼接跨路线进度。
 - `distance_m` 必须是有限数值，默认 `[1.0, 200.0]`；越界拒绝，不截断。
 - `stop` 不接受 `distance_m`；`version` 必须是整数 `1`。
 - 规范化后比较技能和参数，不比较原始空格/键顺序；`100` 与 `100.0` 视为同一计划。
@@ -68,7 +71,8 @@ MissionRule 任务动作 ＋ 现有 YOLO＋规则障碍动作 → 取更保守�
 - 到目标只进入 `STOPPING`；`SUCCEEDED` 还要求速度 ≤ `MISSION_STANDSTILL_MPS` 并持续
   `MISSION_STANDSTILL_HOLD_S`。记录目标、停稳开始、成功时刻和超调。
 - 停稳阈值、保持时间、距离上下界是**暂定工程值**，D／仿真冻结前只报告原始值，不宣称精确停在 100 m。
-- `progress_m` 是直道前向投影，不是弯道弧长；回退时保持 STOP 并记录，不用回退值推进。
+- 直道 `progress_m` 是前向投影，不是弯道弧长；回退时保持 STOP 并记录，不用回退值推进。
+- 路线任务使用路线弧长投影，并在任务状态内另记 `driving/arriving/dwelling/done`、段号和 dwell 剩余。只有投影到末端且实际目标距离也在判定半径内才算到站；全部路线段完成后再经停稳保持进入 `SUCCEEDED`。车辆累计里程继续单独记录。
 
 ## 4. 控制合成
 
@@ -77,7 +81,7 @@ MissionRule 任务动作 ＋ 现有 YOLO＋规则障碍动作 → 取更保守�
 1. 任务状态不允许前进，或任一输入 `STOP` → `throttle=0, brake=1, intent=STOP`。
 2. 否则 `brake=max(mission.brake, obstacle.brake)`；有制动则 `throttle=0`。
 3. 无制动时 `throttle=min(mission.throttle, obstacle.throttle)`。
-4. 首版双方 `steer` 必须为 0；出现非零转向输出 STOP 并记 `unsupported_steer`，不静默丢弃。
+4. 非路线任务双方 `steer` 仍必须为 0。路线任务由 Pure Pursuit 跟随器独占转向权威，障碍 STOP 和任务制动保留其方向；障碍侧再提供非零转向时记 `unsupported_steer` 并 STOP，不做隐式转向平均。
 5. 保留障碍适配器 `Action.meta`（YOLO 感知字段），并附加任务诊断字段。
 
 `MissionRule` 用剩余距离限制目标速度：
@@ -95,7 +99,7 @@ throttle/brake = 速度误差比例控制（有上限）
 ```text
 plan_submitted / plan_raw / plan_parsed / plan_rejected / plan_accepted /
 plan_latched / state_transition / standstill_detected / run_timeout / summary /
-plan_timeout / plan_late_discarded / plan_worker_left_running
+plan_timeout / plan_late_discarded / plan_worker_left_running / route_leg_finished
 ```
 
 每条带 `mission_id`、`plan_id`，计划接受时带原始文本、解析后计划、模型/提示词/来源图像身份、
@@ -104,7 +108,10 @@ plan_timeout / plan_late_discarded / plan_worker_left_running
 ```text
 mission_id / plan_id / plan_revision / mission_state / mission_progress_m /
 mission_remaining_m / mission_target_m / mission_stop_reason /
-mission_action_intent / obstacle_action_intent / composition / unsupported_steer
+mission_action_intent / obstacle_action_intent / composition / unsupported_steer /
+route_state / route_target / route_leg_index / route_dwell_left_s /
+trajectory_config_version / follower_config_version / lateral_m / heading_error_deg /
+target_speed_mps / skill_route_id / skill_station_id / steer_authority
 ```
 
 任务计划图同步保存到 `mission_images/<mission_id>_preplan.png`；它不是底层 YOLO 推理输入图，
@@ -134,6 +141,18 @@ python scripts/run_mission.py --scenario mission_free_100 `
   --mission-file missions/go_forward_100.json `
   --record-inference-images
 ```
+
+路线／多站任务（仓内 `synthetic_*` 文件只验证 schema／FakeEnv，不是真实 CARLA 路线）：
+
+```powershell
+python scripts/run_mission.py --scenario mission_free_100 `
+  --adapter yolo_rule --planner json `
+  --mission-file missions/route_stations_demo.json `
+  --routes missions/synthetic_routes.json `
+  --stations missions/synthetic_stations.json
+```
+
+真实路线需另提供由 CARLA 路线采样导出的版本化库；`--require-verified-stations` 会拒绝 `verified=false` 站点。运行前校验库与 ID，预规划及执行失败时保持 STOP。`meta.json` 记录库版本、文件 SHA-256、生成器／跟随器配置和实际执行 ID。
 
 实时 Qwen：
 
@@ -211,7 +230,7 @@ python scripts/eval_mission_plans.py --cases <cases.jsonl> --planner qwen --out 
 
 - schema/解析/校验、状态机、任务速度约束、保守合成、AgentLoop 反馈增量、Recorder 任务记录、
   JSON 规划器、FakeEnv 端到端、Qwen prompt/依赖边界、暂停/中止 override、规划迟到结果和
-  反事实配对完整性的纯 Python 测试。
+  反事实配对完整性，以及路线计划→执行器→适配器→实际动作的多站平面 FakeEnv 端到端测试。
 - `python -m pytest -q`：全量通过（含新增测试）。
 - 未运行 CARLA、未加载 Qwen、未产生真实 100 m 或视觉反事实结果。
 
@@ -220,7 +239,8 @@ python scripts/eval_mission_plans.py --cases <cases.jsonl> --planner qwen --out 
 - 官方图 M01–M08（JSON 100 m、实时 Qwen 100 m、障碍、视觉反事实、超时、暂停恢复、道外、行人）。
 - Qwen 真实显存/延迟、Windows＋NVIDIA 校园运行者、LG600/Undergarden 与公共运行时接入。
 - D 的停稳/超调/误停/保护介入口径；B＋C 的 Qwen、schema 与反事实样本冻结。
-- 公共字段审查；多图历史、BEV、路线/车站、模型反馈重规划（B2）均未实现。
+- 公共字段审查；多图历史、真实六路 BEV、模型反馈重规划仍未实现。
+- 路线／车站已接 schema、执行器、CLI、记录和 dwell 后起步，并有平面 FakeEnv 多站端到端用例；真实 CARLA 弯道、停准、多站路线和校园 verified 站点仍未验收。
 
 ## 9. 公共契约增量
 

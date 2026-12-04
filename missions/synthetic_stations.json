@@ -1,0 +1,25 @@
+{
+  "require_verified": false,
+  "stations": [
+    {
+      "station_id": "synthetic_stop_30",
+      "route_id": "synthetic_straight_100",
+      "s_m": 30.0,
+      "stop_radius_m": 5.0,
+      "dwell_s": 2.0,
+      "label": "Synthetic stop 30 m",
+      "verified": false,
+      "coordinate_frame": "carla_world"
+    },
+    {
+      "station_id": "synthetic_stop_60",
+      "route_id": "synthetic_straight_100",
+      "s_m": 60.0,
+      "stop_radius_m": 5.0,
+      "dwell_s": 2.0,
+      "label": "Synthetic stop 60 m",
+      "verified": false,
+      "coordinate_frame": "carla_world"
+    }
+  ]
+}

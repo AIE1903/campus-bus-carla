@@ -18,9 +18,8 @@
 - ``done``：停留结束（或 ``follow_route`` 到达路线终点），交给上层决定成功／下一步。
 
 ``RouteSkillSequence`` 支持多段串联：前一段 ``done`` 后，用**当前位姿**重建下一段
-轨迹继续开——这才是「dwell 后起步」的实际含义。注意：计划解析器目前仍只接受
-单技能（``multiple_skills`` 会明确拒绝），多技能入计划是下一步，本模块先把它做成
-可测的能力，而不是假装已经能从 JSON 里跑出来。
+轨迹继续开——这才是「dwell 后起步」的实际含义。计划解析器只把有序路线技能交给
+这里；直线／停止技能仍保持单技能语义。
 
 不做的事
 --------
@@ -199,6 +198,9 @@ class RouteSkillController:
     def start(self, ego: Any) -> EgoTrajectory:
         """用当前位姿生成这一段的轨迹（每段只生成一次）。"""
         try:
+            self._start_s_m = self.spec.route.project(
+                float(getattr(ego, "x")), float(getattr(ego, "y"))
+            )[0]
             if self.spec.kind == "stop_at_station":
                 assert self.spec.station is not None
                 plan = stop_at_station(
@@ -207,10 +209,13 @@ class RouteSkillController:
                     ego,
                     generator=self.generator,
                 )
-                self._start_s_m = self.spec.station_s_m - plan.trajectory.length_m
             else:
-                plan = follow_route(self.spec.route, ego, generator=self.generator)
-                self._start_s_m = None
+                plan = follow_route(
+                    self.spec.route,
+                    ego,
+                    generator=self.generator,
+                    stop_at_end=True,
+                )
         except ValueError as exc:
             raise RouteSkillError(str(exc)) from exc
         self._trajectory = plan.trajectory
@@ -236,6 +241,8 @@ class RouteSkillController:
         y = float(getattr(ego, "y"))
         s_local, _ = trajectory.project(x, y)
         remaining = max(0.0, trajectory.length_m - s_local)
+        goal = trajectory.at(trajectory.length_m)
+        goal_distance = math.hypot(float(goal.x) - x, float(goal.y) - y)
         speed = float(speed_mps)
 
         if self._state == "done":
@@ -249,8 +256,14 @@ class RouteSkillController:
                 return self._tag(self._stop(), s_local, remaining), self._status(s_local, remaining, 0.0)
             return self._tag(self._stop(), s_local, remaining), self._status(s_local, remaining, left)
 
-        # driving / arriving：先判断是否已到目标
-        near_goal = remaining <= self._arrival_threshold()
+        # driving / arriving：投影到末端不等于物理上到达目标。
+        projected_at_end = remaining <= self._arrival_threshold()
+        near_goal = projected_at_end and goal_distance <= self._arrival_threshold()
+        if projected_at_end and not near_goal and speed <= self.arrive_speed_eps_mps:
+            raise RouteSkillError(
+                "车辆已停稳但距目标 %.3f m，超过判定半径 %.3f m；可能已冲过目标"
+                % (goal_distance, self._arrival_threshold())
+            )
         if near_goal and speed <= self.arrive_speed_eps_mps:
             if self.spec.kind == "stop_at_station" and self.spec.dwell_s > 1e-6:
                 self._state = "dwelling"
@@ -265,18 +278,21 @@ class RouteSkillController:
             # 又被推远（例如倒车／滑移），回到 driving 重新收敛。
             self._state = "driving"
 
-        # 末端限速：follow_route 的轨迹是恒速的，不刹车就会冲过终点。
-        # 用 v <= sqrt(2·a·剩余) 兜住，保证任何一段都能在本段终点前停住。
+        # 在轨迹停车速度剖面之外，再用实时剩余距离兜底。
         allowed = math.sqrt(
             2.0 * float(self.generator.max_decel_mps2)
             * max(0.0, remaining - self._arrival_threshold())
         )
+        action = self.follower.compute(trajectory, ego, current_speed_mps=speed)
         if speed > allowed + 0.05:
             brake = min(1.0, 0.5 + (speed - allowed) * 0.3)
-            action = Action(throttle=0.0, brake=brake, steer=0.0, intent="BRAKE")
-            return self._tag(action, s_local, remaining), self._status(s_local, remaining, 0.0)
-
-        action = self.follower.compute(trajectory, ego, current_speed_mps=speed)
+            action = Action(
+                throttle=0.0,
+                brake=brake,
+                steer=action.steer,
+                intent="BRAKE",
+                meta=dict(action.meta),
+            )
         return self._tag(action, s_local, remaining), self._status(s_local, remaining, 0.0)
 
     # ---- 内部 -------------------------------------------------------
@@ -285,16 +301,21 @@ class RouteSkillController:
             return self.spec.stop_radius_m
         return self.route_end_eps_m
 
-    def _tag(self, action: Action, progress_m: float, remaining_m: float) -> Action:
+    def _tag(self, action: Action, s_local: float, remaining_m: float) -> Action:
         """把记录需要的进度写进 ``Action.meta``；recorder 据此写 frames.jsonl。"""
+        progress_m = float(self._start_s_m or 0.0) + float(s_local)
         action.meta.update({
-            "route_progress_m": round(float(progress_m), 3),
+            "route_progress_m": round(progress_m, 3),
             "station_remaining_m": (
                 round(float(remaining_m), 3)
                 if self.spec.kind == "stop_at_station" else None
             ),
             "skill_state": self._state,
             "skill_target": self.spec.target_label(),
+            "skill_route_id": self.spec.route.route_id,
+            "skill_station_id": (
+                self.spec.station.station_id if self.spec.station is not None else None
+            ),
         })
         return action
 
@@ -303,13 +324,13 @@ class RouteSkillController:
         return Action(throttle=0.0, brake=1.0, steer=0.0, intent="STOP")
 
     def _status(
-        self, progress_m: float, remaining_m: float, dwell_left_s: float
+        self, s_local: float, remaining_m: float, dwell_left_s: float
     ) -> RouteSkillStatus:
         return RouteSkillStatus(
             state=self._state,
             target=self.spec.target_label(),
-            progress_m=progress_m,
-            distance_to_goal_m=remaining_m,
+            progress_m=float(self._start_s_m or 0.0) + float(s_local),
+            distance_to_goal_m=float(remaining_m),
             dwell_left_s=dwell_left_s,
             leg_index=0,
         )
@@ -321,8 +342,8 @@ class RouteSkillSequence:
     这是「dwell 后起步」的实现位置：``stop_at_station`` 的 dwell 走完 → 该段
     ``done`` → 切到下一段并重新 ``start(ego)``，于是车从静止重新起步。
 
-    当前计划解析器只接受单技能，所以这里先作为可测能力存在；多技能入计划
-    需要另外放开解析器与执行器的单技能限制。
+    计划解析器与执行器负责把有序路线技能交给这里；直线／停止技能仍保持
+    原有的单技能语义。
     """
 
     def __init__(
@@ -350,6 +371,16 @@ class RouteSkillSequence:
     def finished(self) -> bool:
         return self._index >= len(self._specs)
 
+    @property
+    def specs(self) -> Tuple[RouteSkillSpec, ...]:
+        return tuple(self._specs)
+
+    def start(self, ego: Any) -> None:
+        if self.finished or self._started:
+            return
+        self._controller.start(ego)
+        self._started = True
+
     def step(
         self, ego: Any, *, speed_mps: float, now_s: float
     ) -> Tuple[Action, RouteSkillStatus]:
@@ -362,13 +393,12 @@ class RouteSkillSequence:
                 dwell_left_s=0.0,
                 leg_index=self._index,
             )
-        if not self._started:
-            self._controller.start(ego)
-            self._started = True
+        self.start(ego)
 
         action, status = self._controller.step(ego, speed_mps=speed_mps, now_s=now_s)
+        leg_index = self._index
         if status.finished:
-            self._history.append({"leg_index": self._index, **status.to_dict()})
+            self._history.append({**status.to_dict(), "leg_index": leg_index})
             self._index += 1
             self._started = False
             if not self.finished:
@@ -379,14 +409,14 @@ class RouteSkillSequence:
                 )
                 self._controller.start(ego)
                 self._started = True
-            status = RouteSkillStatus(
-                state=status.state,
-                target=status.target,
-                progress_m=status.progress_m,
-                distance_to_goal_m=status.distance_to_goal_m,
-                dwell_left_s=status.dwell_left_s,
-                leg_index=self._index,
-            )
+        status = RouteSkillStatus(
+            state=status.state,
+            target=status.target,
+            progress_m=status.progress_m,
+            distance_to_goal_m=status.distance_to_goal_m,
+            dwell_left_s=status.dwell_left_s,
+            leg_index=leg_index,
+        )
         return action, status
 
     def history(self) -> List[Dict[str, Any]]:

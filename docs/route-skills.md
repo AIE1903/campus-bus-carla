@@ -1,6 +1,6 @@
 # 路线与车站技能：`follow_route` / `stop_at_station`
 
-> **状态：离线实现＋16 个合成用例通过；未在 CARLA 中跑过，也未接任务层 schema／状态机。**
+> **状态：离线实现与任务层接线完成；有序路线计划、执行器、CLI、记录和 dwell 后起步已有平面 FakeEnv 端到端用例，未在真实 CARLA 中跑过。**
 > 依赖 `EgoTrajectory`（PR #17）；任务层的 `follow_route(...)`／`stop_at_station(...)`
 > 指令与状态机在 PR #16，本模块只提供可被它包一层的纯逻辑。
 
@@ -83,16 +83,13 @@ NaN、空 id／版本）、长度与投影、`sample_between` 两端精确、序
 **尚未验证（不要写成已完成）**：
 
 - 未跑 CARLA：到站停准、超调、实际减速度都未测；
-- 未接任务层：`follow_route`／`stop_at_station` 还不是 Agent 的 JSON 指令与状态机
-  （那是 PR #16 的 schema；本模块先提供它要包的那层逻辑）；
-- 未接 `Recorder`／`metrics`：没有 `stations.jsonl`，也没有停准误差指标；
+- 任务层已接受有序路线技能，但直线／路线混合多技能和未定义跨路线进度拼接会明确拒绝；
+- 已接 `frames.jsonl`／`missions.jsonl` 的路线版本、弧长、跟随诊断和逐段事件；独立停准误差汇总与真实 CARLA metrics 仍待完成；
 - 12 个真实站点仍 `verified: false`，校园四站必须先核对再翻成 `true`（库可开
   `require_verified=True` 强制这一点）。
 
 ## 5. 下一步
 
-1. 任务层把两个技能包成 JSON 指令（`{"skill": "stop_at_station", "station_id": ...}`），
-   状态机负责到站后 dwell、再起步；
-2. 官方图先跑 2–3 个**伪站点**（同一条路线上按弧长布点），拿到停准误差与到站时间；
-3. 记录：`meta.json` 写 `route_id/version` 与两条库的 `describe()`，`frames.jsonl`
-   写 `progress_m`（弧长）与 `station_remaining_m`。
+1. 在官方图先跑 2–3 个**伪站点**（同一条路线上按弧长布点），拿到停准误差与到站时间；
+2. 用真实 CARLA 路线采样导出版本化 registry，校园站点核对后再把 `verified` 置真；
+3. 补独立评估汇总：横向误差、停准、超调、dwell 和再起步，保持弧长进度与累计里程分列。

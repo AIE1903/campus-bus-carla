@@ -75,14 +75,19 @@ class MissionAdapter:
             observation_id=observation_id,
             observation_timestamp=float(obs.timestamp),
             obstacle_action=obstacle_action,
+            ego_state=obs.extra.get("ego_state"),
         )
         mission_action = self.executor.update(feedback)
         composed, diagnostics = compose_actions(
-            mission_action, obstacle_action, self.executor.state
+            mission_action,
+            obstacle_action,
+            self.executor.state,
+            allow_mission_steer=self.executor.route_active,
         )
         snapshot = self.executor.snapshot()
 
         meta: Dict[str, Any] = dict(obstacle_action.meta or {})
+        meta.update(mission_action.meta or {})
         meta.update(diagnostics)
         meta.update({
             "mission_id": snapshot.mission_id,
@@ -95,6 +100,10 @@ class MissionAdapter:
             "mission_speed_mps": snapshot.speed_mps,
             "mission_progress_m": snapshot.current_progress_m,
             "mission_action_time_ms": round((time.perf_counter() - started) * 1000.0, 1),
+            "route_state": snapshot.route_state,
+            "route_target": snapshot.route_target,
+            "route_leg_index": snapshot.route_leg_index,
+            "route_dwell_left_s": snapshot.route_dwell_left_s,
         })
         return Action(
             throttle=composed.throttle,
