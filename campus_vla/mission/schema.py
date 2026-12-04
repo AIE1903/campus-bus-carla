@@ -32,7 +32,18 @@ _TOP_LEVEL_FIELDS = {"version", "skills"}
 _SKILL_FIELDS = {
     "go_forward": {"name", "distance_m"},
     "stop": {"name"},
+    "follow_route": {"name", "route_id"},
+    "stop_at_station": {"name", "station_id", "dwell_s", "stop_radius_m"},
 }
+
+#: 路线/车站技能。它们只在运行器注入了路线库与站点库、并把它们放进
+#: ``MissionRequest.allowed_skills`` 时才生效——默认不进入 VLM 的候选集，
+#: 避免模型在还没有路线的场景里凭空点名一条不存在的路线。
+ROUTE_SKILLS: Tuple[str, ...] = ("follow_route", "stop_at_station")
+
+#: 车站技能的默认停留与判定半径，与 ``docs/station_schema.md``（#14 提案）一致。
+DEFAULT_STATION_DWELL_S = 10.0
+DEFAULT_STATION_STOP_RADIUS_M = 5.0
 _FENCE = re.compile(r"^```(?:json)?[ \t]*\r?\n(.*?)\r?\n```$", re.DOTALL | re.IGNORECASE)
 
 
@@ -69,15 +80,32 @@ class PlanParseError(ValueError):
 
 @dataclass(frozen=True)
 class MissionSkill:
-    """一个受限技能。首版只允许 go_forward(distance_m) 或 stop。"""
+    """一个受限技能。
+
+    首版是 ``go_forward(distance_m)`` 与 ``stop``；接入路线/车站后增加
+    ``follow_route(route_id)`` 与 ``stop_at_station(station_id, dwell_s, stop_radius_m)``。
+
+    计划里**只带 id，不带坐标**：坐标由运行器注入的路线库／站点库解析，
+    这样模型无法凭空编造位置，坐标系口径也留在代码与库里。
+    """
 
     name: str
     distance_m: Optional[float] = None
+    route_id: Optional[str] = None
+    station_id: Optional[str] = None
+    dwell_s: Optional[float] = None
+    stop_radius_m: Optional[float] = None
 
     def as_dict(self) -> Dict[str, Any]:
         payload: Dict[str, Any] = {"name": self.name}
-        if self.distance_m is not None:
-            payload["distance_m"] = float(self.distance_m)
+        for key in ("distance_m", "dwell_s", "stop_radius_m"):
+            value = getattr(self, key)
+            if value is not None:
+                payload[key] = float(value)
+        for key in ("route_id", "station_id"):
+            value = getattr(self, key)
+            if value is not None:
+                payload[key] = str(value)
         return payload
 
 
@@ -285,6 +313,41 @@ class MissionPlanParser:
 
         if name == "stop":
             return ParsedMissionPlan(version=1, skills=(MissionSkill(name="stop"),))
+
+        if name == "follow_route":
+            route_id = item.get("route_id")
+            if not isinstance(route_id, str) or not route_id.strip():
+                raise PlanParseError("bad_route", "follow_route.route_id 必须是非空字符串")
+            return ParsedMissionPlan(
+                version=1,
+                skills=(MissionSkill(name="follow_route", route_id=route_id.strip()),),
+            )
+
+        if name == "stop_at_station":
+            station_id = item.get("station_id")
+            if not isinstance(station_id, str) or not station_id.strip():
+                raise PlanParseError(
+                    "bad_station", "stop_at_station.station_id 必须是非空字符串"
+                )
+            dwell = item.get("dwell_s", DEFAULT_STATION_DWELL_S)
+            if not _is_finite_number(dwell) or float(dwell) < 0.0:
+                raise PlanParseError("bad_dwell", "stop_at_station.dwell_s 必须是非负有限数")
+            radius = item.get("stop_radius_m", DEFAULT_STATION_STOP_RADIUS_M)
+            if not _is_finite_number(radius) or float(radius) <= 0.0:
+                raise PlanParseError(
+                    "bad_stop_radius", "stop_at_station.stop_radius_m 必须是正有限数"
+                )
+            return ParsedMissionPlan(
+                version=1,
+                skills=(
+                    MissionSkill(
+                        name="stop_at_station",
+                        station_id=station_id.strip(),
+                        dwell_s=float(dwell),
+                        stop_radius_m=float(radius),
+                    ),
+                ),
+            )
 
         distance = item.get("distance_m")
         if not _is_finite_number(distance):
