@@ -309,3 +309,29 @@ def test_sequence_resumes_after_dwell() -> None:
     assert len(history) == 2
     assert history[0]["target"] == "station:gate"
     assert history[1]["target"] == "route:straight"
+def test_actions_carry_record_fields() -> None:
+    """动作要带上记录层需要的进度字段，recorder 才能直接写 frames.jsonl。"""
+    routes, stations, _ = _libs(
+        [Station(station_id="gate", route_id="straight", s_m=20.0)]
+    )
+    spec = resolve_spec(_Skill("stop_at_station", station_id="gate"), routes, stations)
+    controller = RouteSkillController(spec)
+    ego = _Ego(0.0)
+    controller.start(ego)
+    action, status = controller.step(ego, speed_mps=0.0, now_s=0.0)
+
+    assert action.meta["route_progress_m"] == pytest.approx(0.0, abs=1e-6)
+    assert action.meta["station_remaining_m"] == pytest.approx(20.0, abs=1e-6)
+    assert action.meta["skill_state"] == status.state
+    assert action.meta["skill_target"] == "station:gate"
+
+    follow_routes, _, _ = _libs()
+    follow_spec = resolve_spec(
+        _Skill("follow_route", route_id="straight"), follow_routes, None
+    )
+    follow_controller = RouteSkillController(follow_spec)
+    follow_controller.start(_Ego(10.0))
+    action, _ = follow_controller.step(_Ego(10.0), speed_mps=0.0, now_s=0.0)
+    # 跟路线时没有站点，字段存在但为 None，便于下游按列读取。
+    assert action.meta["station_remaining_m"] is None
+    assert action.meta["skill_target"] == "route:straight"

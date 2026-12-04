@@ -1,4 +1,4 @@
-"""运行落盘：逐帧真值／实际动作、推理生命周期、事件与必要图像。
+﻿"""运行落盘：逐帧真值／实际动作、推理生命周期、事件与必要图像。
 
 图像写入走独立线程：20 Hz 控制循环里同步写 PNG／JPEG 会阻塞 tick，进而把
 ``observation_age`` 推高、自己触发 ``stale_observation``。磁盘跟不上时按队列
@@ -28,6 +28,10 @@ FLUSH_INTERVAL_S = 1.0
 
 #: 每帧从 ``Action.meta`` 抄进 ``frames.jsonl`` 的字段。
 _FRAME_META_KEYS = (
+    "route_progress_m",
+    "station_remaining_m",
+    "skill_state",
+    "skill_target",
     "inference_ms",
     "selected_track_id",
     "selected_track_observed",
@@ -253,6 +257,40 @@ class Recorder:
         self._count = 0
         self._last_flush = time.monotonic()
         self._closed = False
+
+    def update_meta(self, extra: dict) -> None:
+        """把额外字段合并进 meta.json（重复调用会累加覆盖）。
+
+        典型用法：Recorder 先建好，路线／站点库后加载，再把两个库的
+        ``describe()``（含版本号）写进 meta，保证「这份记录用的是哪版路线」
+        在文件里查得到，而不是只在命令行历史里。
+        """
+        with self._write_lock:
+            path = self.dir / "meta.json"
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload.update(extra or {})
+            payload["meta_updated_at"] = time.time()
+            path.write_text(
+                json.dumps(json_safe(payload), ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+
+    def update_meta(self, extra: dict) -> None:
+        """把额外字段合并进 meta.json（重复调用会累加覆盖）。
+
+        典型用法：Recorder 先建好、路线／站点库后加载，再把两个库的
+        ``describe()``（含版本号）写进 meta，保证「这份记录用的是哪版路线」
+        在文件里查得到，而不是只在命令行历史里。
+        """
+        with self._write_lock:
+            path = self.dir / "meta.json"
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload.update(extra or {})
+            payload["meta_updated_at"] = time.time()
+            path.write_text(
+                json.dumps(json_safe(payload), ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
 
     def _frame_tracks(self, perceived: dict) -> Optional[List[dict]]:
         """把完整 Track 快照压成逐帧时间线；完整测量仍只在 inferences.jsonl。"""

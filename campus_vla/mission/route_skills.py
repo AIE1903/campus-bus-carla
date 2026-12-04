@@ -239,15 +239,15 @@ class RouteSkillController:
         speed = float(speed_mps)
 
         if self._state == "done":
-            return self._stop(), self._status(s_local, remaining, 0.0)
+            return self._tag(self._stop(), s_local, remaining), self._status(s_local, remaining, 0.0)
 
         if self._state == "dwelling":
             assert self._arrived_at_s is not None
             left = max(0.0, self.spec.dwell_s - (float(now_s) - self._arrived_at_s))
             if left <= 1e-6:
                 self._state = "done"
-                return self._stop(), self._status(s_local, remaining, 0.0)
-            return self._stop(), self._status(s_local, remaining, left)
+                return self._tag(self._stop(), s_local, remaining), self._status(s_local, remaining, 0.0)
+            return self._tag(self._stop(), s_local, remaining), self._status(s_local, remaining, left)
 
         # driving / arriving：先判断是否已到目标
         near_goal = remaining <= self._arrival_threshold()
@@ -255,9 +255,9 @@ class RouteSkillController:
             if self.spec.kind == "stop_at_station" and self.spec.dwell_s > 1e-6:
                 self._state = "dwelling"
                 self._arrived_at_s = float(now_s)
-                return self._stop(), self._status(s_local, remaining, self.spec.dwell_s)
+                return self._tag(self._stop(), s_local, remaining), self._status(s_local, remaining, self.spec.dwell_s)
             self._state = "done"
-            return self._stop(), self._status(s_local, remaining, 0.0)
+            return self._tag(self._stop(), s_local, remaining), self._status(s_local, remaining, 0.0)
 
         if near_goal:
             self._state = "arriving"
@@ -274,16 +274,29 @@ class RouteSkillController:
         if speed > allowed + 0.05:
             brake = min(1.0, 0.5 + (speed - allowed) * 0.3)
             action = Action(throttle=0.0, brake=brake, steer=0.0, intent="BRAKE")
-            return action, self._status(s_local, remaining, 0.0)
+            return self._tag(action, s_local, remaining), self._status(s_local, remaining, 0.0)
 
         action = self.follower.compute(trajectory, ego, current_speed_mps=speed)
-        return action, self._status(s_local, remaining, 0.0)
+        return self._tag(action, s_local, remaining), self._status(s_local, remaining, 0.0)
 
     # ---- 内部 -------------------------------------------------------
     def _arrival_threshold(self) -> float:
         if self.spec.kind == "stop_at_station":
             return self.spec.stop_radius_m
         return self.route_end_eps_m
+
+    def _tag(self, action: Action, progress_m: float, remaining_m: float) -> Action:
+        """把记录需要的进度写进 ``Action.meta``；recorder 据此写 frames.jsonl。"""
+        action.meta.update({
+            "route_progress_m": round(float(progress_m), 3),
+            "station_remaining_m": (
+                round(float(remaining_m), 3)
+                if self.spec.kind == "stop_at_station" else None
+            ),
+            "skill_state": self._state,
+            "skill_target": self.spec.target_label(),
+        })
+        return action
 
     @staticmethod
     def _stop() -> Action:
