@@ -129,6 +129,10 @@ MISSION_DECEL_MPS2 = 1.5
 #: 判定「停稳」的速度阈值与需要保持的仿真时长。
 MISSION_STANDSTILL_MPS = 0.1
 MISSION_STANDSTILL_HOLD_S = 1.0
+#: 退出 BLOCKED 前要求障碍持续「不挡路」的仿真时长。
+#: 单帧丢失（检测晃动、Track 短暂删除）不应解除停车；实测 Town10 blocked 场景
+#: 在 0.1 s 内就 obstacle_cleared 并重新给油，导致真值间距被压到 0 m。
+MISSION_OBSTACLE_CLEAR_HOLD_S = 0.5
 MISSION_RULE_GAIN = 0.25
 MISSION_MAX_THROTTLE = 0.7
 MISSION_MAX_BRAKE = 0.6

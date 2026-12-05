@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..config import (
+    MISSION_OBSTACLE_CLEAR_HOLD_S,
     MISSION_STANDSTILL_HOLD_S,
     MISSION_STANDSTILL_MPS,
 )
@@ -121,6 +122,7 @@ class MissionExecutor:
         rule: Optional[MissionRule] = None,
         standstill_mps: float = MISSION_STANDSTILL_MPS,
         standstill_hold_s: float = MISSION_STANDSTILL_HOLD_S,
+        obstacle_clear_hold_s: float = MISSION_OBSTACLE_CLEAR_HOLD_S,
         on_event: Optional[EventCallback] = None,
         routes: Optional[RouteLibrary] = None,
         stations: Optional[StationLibrary] = None,
@@ -133,11 +135,17 @@ class MissionExecutor:
             raise ValueError("停稳速度阈值必须是非负有限数")
         if not math.isfinite(float(standstill_hold_s)) or standstill_hold_s <= 0.0:
             raise ValueError("停稳保持时间必须为正数")
+        if (
+            not math.isfinite(float(obstacle_clear_hold_s))
+            or obstacle_clear_hold_s <= 0.0
+        ):
+            raise ValueError("障碍解除保持时间必须为正数")
 
         self.mission_id = mission_id
         self.rule = rule or MissionRule()
         self.standstill_mps = float(standstill_mps)
         self.standstill_hold_s = float(standstill_hold_s)
+        self.obstacle_clear_hold_s = float(obstacle_clear_hold_s)
         self._on_event = on_event
         self.routes = routes
         self.stations = stations
@@ -157,6 +165,7 @@ class MissionExecutor:
         self._last_timestamp: Optional[float] = None
         self._last_observation_id: Optional[str] = None
         self._last_obstacle_blocks = False
+        self._obstacle_clear_since: Optional[float] = None
         self._goal_reached_at: Optional[float] = None
         self._standstill_since: Optional[float] = None
         self._standstill_started_at: Optional[float] = None
@@ -425,6 +434,7 @@ class MissionExecutor:
                 if self._last_obstacle_blocks:
                     next_state = MissionState.BLOCKED
                     self._stop_reason = "obstacle_stop"
+                    self._obstacle_clear_since = None
                 else:
                     next_state = self._resume_state or MissionState.BLOCKED
                     if next_state == MissionState.PAUSED:
@@ -502,6 +512,7 @@ class MissionExecutor:
                     previous = self._state
                     self._state = MissionState.BLOCKED
                     self._stop_reason = "obstacle_stop"
+                    self._obstacle_clear_since = None
                     events.append(self._event(
                         "state_transition", feedback.timestamp,
                         from_state=previous.value, to_state=self._state.value,
@@ -519,15 +530,33 @@ class MissionExecutor:
 
             if self._state == MissionState.BLOCKED:
                 if self._last_obstacle_blocks:
+                    # 任一帧重新识别到障碍都从零开始计时。
+                    self._obstacle_clear_since = None
+                    self._emit_all(events)
+                    return action
+                if self._obstacle_clear_since is None:
+                    self._obstacle_clear_since = float(feedback.timestamp)
+                    events.append(self._event(
+                        "obstacle_clear_pending", feedback.timestamp,
+                        clear_hold_s=self.obstacle_clear_hold_s,
+                    ))
+                    self._emit_all(events)
+                    return action
+                if (
+                    feedback.timestamp - self._obstacle_clear_since
+                    < self.obstacle_clear_hold_s
+                ):
                     self._emit_all(events)
                     return action
                 previous = self._state
                 self._state = MissionState.EXECUTING
                 self._stop_reason = None
+                self._obstacle_clear_since = None
                 events.append(self._event(
                     "state_transition", feedback.timestamp,
                     from_state=previous.value, to_state=self._state.value,
                     reason="obstacle_cleared",
+                    clear_hold_s=self.obstacle_clear_hold_s,
                 ))
 
             if self._state == MissionState.EXECUTING:
@@ -536,6 +565,7 @@ class MissionExecutor:
                         previous = self._state
                         self._state = MissionState.BLOCKED
                         self._stop_reason = "obstacle_stop"
+                        self._obstacle_clear_since = None
                         events.append(self._event(
                             "state_transition", feedback.timestamp,
                             from_state=previous.value, to_state=self._state.value,
@@ -620,6 +650,7 @@ class MissionExecutor:
                     previous = self._state
                     self._state = MissionState.BLOCKED
                     self._stop_reason = "obstacle_stop"
+                    self._obstacle_clear_since = None
                     events.append(self._event(
                         "state_transition", feedback.timestamp,
                         from_state=previous.value, to_state=self._state.value,
@@ -712,6 +743,7 @@ class MissionExecutor:
             },
             "standstill_mps": self.standstill_mps,
             "standstill_hold_s": self.standstill_hold_s,
+            "obstacle_clear_hold_s": self.obstacle_clear_hold_s,
             "routes": self.routes.describe() if self.routes is not None else None,
             "stations": self.stations.describe() if self.stations is not None else None,
             "route_generator": self.route_generator.describe(),

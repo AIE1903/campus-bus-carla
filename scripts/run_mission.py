@@ -30,6 +30,7 @@ from campus_vla.config import (  # noqa: E402
     MISSION_MAX_PLAN_OBSERVATION_AGE_S,
     MISSION_MIN_DISTANCE_M,
     MISSION_PLAN_LATE_GRACE_S,
+    MISSION_OBSTACLE_CLEAR_HOLD_S,
     MISSION_PLAN_MAX_S,
     MISSION_POST_FAILURE_HOLD_S,
     MISSION_STANDSTILL_HOLD_S,
@@ -128,6 +129,9 @@ def main() -> int:
                         help="规划失败后保持 STOP 并记录的时长")
     parser.add_argument("--town", default=None, help="覆盖场景文件里的 town")
     parser.add_argument("--seed", type=int, default=None, help="覆盖场景交通 seed")
+    parser.add_argument("--obstacle-clear-hold-s", type=float,
+                        default=MISSION_OBSTACLE_CLEAR_HOLD_S,
+                        help="解除 BLOCKED 前要求障碍持续不挡路的仿真时长")
     parser.add_argument("--run-id", default=None)
     parser.add_argument("--mission-id", default=None)
     parser.add_argument("--no-render", action="store_true")
@@ -196,6 +200,7 @@ def main() -> int:
             rule=rule,
             standstill_mps=MISSION_STANDSTILL_MPS,
             standstill_hold_s=MISSION_STANDSTILL_HOLD_S,
+            obstacle_clear_hold_s=args.obstacle_clear_hold_s,
             routes=routes,
             stations=stations,
             route_generator=route_generator,
@@ -273,6 +278,7 @@ def main() -> int:
                 plan_late_grace_s=args.plan_late_grace_s,
                 max_duration_s=args.duration,
                 post_failure_hold_s=args.hold_s,
+                obstacle_clear_hold_s=args.obstacle_clear_hold_s,
                 max_inference_s=args.max_inference_s,
                 max_observation_age_s=args.max_observation_age_s,
                 pause_at_m=args.pause_at_m,

@@ -16,6 +16,7 @@ from typing import Any, Dict, Optional
 
 from ..agent.loop import AgentLoop, ControlOverride
 from ..config import (
+    MISSION_OBSTACLE_CLEAR_HOLD_S,
     MISSION_PLAN_LATE_GRACE_S,
     MISSION_PLAN_MAX_S,
     MISSION_POST_FAILURE_HOLD_S,
@@ -84,6 +85,7 @@ def run_mission_session(
     plan_late_grace_s: float = MISSION_PLAN_LATE_GRACE_S,
     max_duration_s: float = 120.0,
     post_failure_hold_s: float = MISSION_POST_FAILURE_HOLD_S,
+    obstacle_clear_hold_s: float = MISSION_OBSTACLE_CLEAR_HOLD_S,
     max_inference_s: float = 5.0,
     max_observation_age_s: float = 1.0,
     pause_at_m: Optional[float] = None,
@@ -117,6 +119,7 @@ def run_mission_session(
         mission_id,
         rule=rule or MissionRule(),
         on_event=on_event,
+        obstacle_clear_hold_s=obstacle_clear_hold_s,
         routes=routes,
         stations=stations,
         route_generator=route_generator,

@@ -122,9 +122,53 @@ def test_blocked_keeps_original_target_and_recovers() -> None:
     assert executor.snapshot().target_progress_m == 100.0
     assert executor.snapshot().remaining_m == 70.0
 
+    # 单帧丢失不再解除 BLOCKED：默认要求障碍持续 0.5 s 不挡路。
     executor.update(_feedback(30.0, 0.0, timestamp=1.2))
+    assert executor.state == MissionState.BLOCKED
+    executor.update(_feedback(30.0, 0.0, timestamp=1.8))
     assert executor.state == MissionState.EXECUTING
     assert executor.snapshot().remaining_m == 70.0
+
+
+def test_single_clear_frame_does_not_unblock() -> None:
+    executor = MissionExecutor("m1")
+    executor.submit(_plan(), start_progress_m=0.0, now_s=0.0)
+    executor.update(_feedback(0.0, 0.0, timestamp=0.1))
+    executor.update(_feedback(30.0, 4.0, timestamp=1.0))
+    action = executor.update(
+        _feedback(30.0, 0.0, timestamp=1.1,
+                  obstacle=Action(brake=1.0, intent="STOP"))
+    )
+    assert executor.state == MissionState.BLOCKED
+
+    action = executor.update(_feedback(30.0, 0.0, timestamp=1.15))
+    assert executor.state == MissionState.BLOCKED
+    assert action.intent == "STOP"
+    assert executor.snapshot().stop_reason == "obstacle_stop"
+
+
+def test_obstacle_clear_timer_restarts_when_obstacle_returns() -> None:
+    executor = MissionExecutor("m1")
+    executor.submit(_plan(), start_progress_m=0.0, now_s=0.0)
+    executor.update(_feedback(0.0, 0.0, timestamp=0.1))
+    executor.update(_feedback(30.0, 4.0, timestamp=1.0))
+    executor.update(
+        _feedback(30.0, 0.0, timestamp=1.1,
+                  obstacle=Action(brake=1.0, intent="STOP"))
+    )
+    assert executor.state == MissionState.BLOCKED
+
+    executor.update(_feedback(30.0, 0.0, timestamp=1.2))
+    assert executor.state == MissionState.BLOCKED
+    executor.update(
+        _feedback(30.0, 0.0, timestamp=1.4,
+                  obstacle=Action(brake=1.0, intent="STOP"))
+    )
+    assert executor.state == MissionState.BLOCKED
+    executor.update(_feedback(30.0, 0.0, timestamp=1.6))
+    assert executor.state == MissionState.BLOCKED
+    executor.update(_feedback(30.0, 0.0, timestamp=2.1))
+    assert executor.state == MissionState.EXECUTING
 
 
 def test_pause_and_resume_do_not_reset_target() -> None:
@@ -158,6 +202,8 @@ def test_pause_blocked_resume_stays_blocked_until_clear() -> None:
     assert executor.command("resume", source="supervisor_cli", now_s=1.2) is True
     assert executor.state == MissionState.BLOCKED
     executor.update(_feedback(30.0, 0.0, timestamp=1.3))
+    assert executor.state == MissionState.BLOCKED
+    executor.update(_feedback(30.0, 0.0, timestamp=1.9))
     assert executor.state == MissionState.EXECUTING
 
 
