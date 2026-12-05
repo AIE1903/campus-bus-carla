@@ -5,6 +5,9 @@
 """
 
 from .schema import (
+    MISSION_CONTRACT_VERSION,
+    MISSION_PARSER_VERSION,
+    REDUNDANT_TERMINAL_STOP_REMOVED,
     MissionPlanParser,
     MissionRequest,
     MissionSkill,
@@ -18,6 +21,9 @@ from .schema import (
 )
 
 __all__ = [
+    "MISSION_CONTRACT_VERSION",
+    "MISSION_PARSER_VERSION",
+    "REDUNDANT_TERMINAL_STOP_REMOVED",
     "MissionPlanParser",
     "MissionRequest",
     "MissionSkill",

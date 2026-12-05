@@ -12,6 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from campus_vla.mission.schema import (  # noqa: E402
+    MISSION_PARSER_VERSION,
+    REDUNDANT_TERMINAL_STOP_REMOVED,
     MissionPlanParser,
     MissionRequest,
     MissionValidator,
@@ -48,6 +50,46 @@ def test_accepts_go_forward_and_stop() -> None:
         "skills": [{"name": "go_forward", "distance_m": 100.0}],
     }
     assert stop.canonical() == {"version": 1, "skills": [{"name": "stop"}]}
+
+
+def test_parser_v2_normalizes_only_redundant_terminal_stop() -> None:
+    parser = MissionPlanParser()
+    text = (
+        '{"version": 1, "skills": [{"name": "go_forward", "distance_m": 100}, '
+        '{"name": "stop"}]}'
+    )
+    parsed = parser.parse(text)
+    assert parsed.canonical() == {
+        "version": 1,
+        "skills": [{"name": "go_forward", "distance_m": 100.0}],
+    }
+    assert parsed.normalization == REDUNDANT_TERMINAL_STOP_REMOVED
+
+    validated = MissionValidator().validate(
+        parsed,
+        _request(),
+        _output(text),
+        mission_id="m1",
+        plan_id="m1-p1",
+        accepted_at_s=1.0,
+    )
+    assert validated.as_dict()["parser_version"] == MISSION_PARSER_VERSION
+    assert validated.as_dict()["normalization"] == REDUNDANT_TERMINAL_STOP_REMOVED
+    assert validated.as_dict()["plan"] == parsed.canonical()
+
+
+@pytest.mark.parametrize("skills", [
+    [{"name": "stop"}, {"name": "go_forward", "distance_m": 100}],
+    [
+        {"name": "go_forward", "distance_m": 100},
+        {"name": "stop"},
+        {"name": "go_forward", "distance_m": 1},
+    ],
+    [{"name": "go_forward", "distance_m": 100}, {"name": "stop", "distance_m": 1}],
+])
+def test_parser_v2_rejects_non_exact_stop_sequences(skills) -> None:
+    with pytest.raises(PlanParseError):
+        MissionPlanParser().parse(json.dumps({"version": 1, "skills": skills}))
 
 
 def test_strips_one_outer_code_fence() -> None:

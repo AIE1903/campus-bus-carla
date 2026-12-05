@@ -202,6 +202,30 @@ class FakeQwenPlanner:
         )
 
 
+class RedundantStopPlanner:
+    name = "redundant_stop"
+    planner_type = "json"
+    requires_image = False
+    prompt_version = None
+
+    def ensure_available(self) -> None:
+        pass
+
+    def describe(self) -> dict:
+        return {"planner_type": "json"}
+
+    def plan(self, request):
+        from campus_vla.mission.schema import PlannerOutput
+
+        return PlannerOutput(
+            text=(
+                '{"version": 1, "skills": [{"name": "go_forward", "distance_m": 100.0}, '
+                '{"name": "stop"}]}'
+            ),
+            planner_type="json",
+        )
+
+
 class StopPlanner:
     name = "stop_planner"
     planner_type = "json"
@@ -302,6 +326,32 @@ def test_json_mission_reaches_succeeded_with_mission_record(tmp_path: Path) -> N
     ]
     assert any(frame["mission_state"] == "EXECUTING" for frame in frames)
     assert all(frame["mission_id"] == "m-test" for frame in frames)
+
+
+def test_parser_v2_executes_normalized_plan_and_preserves_raw_output(tmp_path: Path) -> None:
+    from campus_vla.mission.schema import MISSION_PARSER_VERSION, REDUNDANT_TERMINAL_STOP_REMOVED
+
+    _, recorder, result = _run(tmp_path, RedundantStopPlanner())
+    mission = result["mission"]
+    assert mission["outcome"] == "succeeded"
+    assert mission["parser_version"] == MISSION_PARSER_VERSION
+    assert mission["normalization"] == REDUNDANT_TERMINAL_STOP_REMOVED
+    assert mission["mission_config"]["mission_contract_version"] == 2
+    assert mission["mission_config"]["mission_parser_version"] == MISSION_PARSER_VERSION
+    assert mission["executed_plan"]["normalization"] == REDUNDANT_TERMINAL_STOP_REMOVED
+    assert mission["executed_plan"]["plan"]["skills"] == [
+        {"name": "go_forward", "distance_m": 100.0}
+    ]
+
+    lines = [
+        json.loads(line)
+        for line in (recorder.dir / "missions.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    raw = next(line for line in lines if line["event"] == "plan_raw")
+    parsed = next(line for line in lines if line["event"] == "plan_parsed")
+    assert raw["raw_text"].find('"stop"') >= 0
+    assert parsed["normalization"] == REDUNDANT_TERMINAL_STOP_REMOVED
+    assert parsed["plan"]["skills"] == [{"name": "go_forward", "distance_m": 100.0}]
 
 
 def test_planner_exception_keeps_vehicle_stopped(tmp_path: Path) -> None:

@@ -13,6 +13,7 @@ import numpy as np
 from ..temporal.history import ObservationHistory
 from ..vla.base import Observation
 from .schema import (
+    MISSION_PARSER_VERSION,
     MissionPlanParser,
     MissionRequest,
     ParsedMissionPlan,
@@ -56,6 +57,8 @@ class PlanCaseResult:
     model_revision: Optional[str] = None
     model_commit_hash: Optional[str] = None
     prompt_version: Optional[str] = None
+    parser_version: Optional[str] = None
+    normalization: Optional[str] = None
     extra: Dict[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> Dict[str, Any]:
@@ -68,6 +71,8 @@ class PlanCaseResult:
             "model_revision": self.model_revision,
             "model_commit_hash": self.model_commit_hash,
             "prompt_version": self.prompt_version,
+            "parser_version": self.parser_version,
+            "normalization": self.normalization,
             "instruction": self.instruction,
             "image_path": self.image_path,
             "image_sha256": self.image_sha256,
@@ -281,6 +286,8 @@ def evaluate_cases(
             continue
 
         result.parse_ok = True
+        result.parser_version = MISSION_PARSER_VERSION
+        result.normalization = actual.normalization
         result.plan = actual.canonical()
         result.plan_ok = actual.canonical() == expected.canonical()
         results.append(result)

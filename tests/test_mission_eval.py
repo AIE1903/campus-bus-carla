@@ -13,7 +13,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from campus_vla.mission.eval import PlanCase, evaluate_cases  # noqa: E402
-from campus_vla.mission.schema import PlannerOutput
+from campus_vla.mission.schema import (  # noqa: E402
+    MISSION_PARSER_VERSION,
+    REDUNDANT_TERMINAL_STOP_REMOVED,
+    PlannerOutput,
+)
 from scripts import eval_mission_plans as eval_cli  # noqa: E402
 
 
@@ -55,6 +59,24 @@ def test_static_plan_matching_normalizes_numbers() -> None:
     assert result["summary"]["parse_ok"] == 1
     assert result["summary"]["plan_ok"] == 1
     assert result["cases"][0]["plan_ok"] is True
+
+
+def test_parser_v2_preserves_normalization_provenance() -> None:
+    result = evaluate_cases([
+        PlanCase(
+            case_id="redundant-stop",
+            instruction="前进100米后停车",
+            expect=_expect(100),
+            plan_text=(
+                '{"version": 1, "skills": [{"name": "go_forward", "distance_m": 100.0}, '
+                '{"name": "stop"}]}'
+            ),
+        ),
+    ])
+    assert result["summary"]["plan_ok"] == 1
+    assert result["cases"][0]["parser_version"] == MISSION_PARSER_VERSION
+    assert result["cases"][0]["normalization"] == REDUNDANT_TERMINAL_STOP_REMOVED
+    assert result["cases"][0]["plan"] == _expect(100)
 
 
 def test_parse_error_and_mismatch_are_counted() -> None:

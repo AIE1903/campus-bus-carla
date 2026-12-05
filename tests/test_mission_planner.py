@@ -61,6 +61,10 @@ def test_qwen_prompt_contains_schema_but_not_truth_or_tools() -> None:
     assert "go_forward" in prompt
     assert "stop" in prompt
     assert "JSON" in prompt
+    assert "skills 必须恰好只有 1 项" in prompt
+    assert "不要在 go_forward 后追加 stop" in prompt
+    assert "skills 数组到这一项就结束" in prompt
+    assert "向前行驶50米，然后减速停下" in prompt
     assert "truth" not in prompt.lower()
     assert "yolo" not in prompt.lower()
 

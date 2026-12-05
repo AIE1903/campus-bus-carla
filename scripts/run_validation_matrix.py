@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import subprocess
 import sys
 import time
@@ -42,16 +43,119 @@ def build_cases(args, batch_id: str):
             "expect": expect or {"mission_succeeded": True},
         }
 
+    go_100 = {"version": 1, "skills": [{"name": "go_forward", "distance_m": 100.0}]}
+    stop = {"version": 1, "skills": [{"name": "stop"}]}
+    m01 = mission(
+        "m01_json_100", "mission_free_100", "missions/go_forward_100.json",
+        expect={"mission_succeeded": True, "plan": go_100, "collision": False},
+    )
+    m06 = mission(
+        "m06_pause_resume",
+        "mission_free_100",
+        "missions/go_forward_100.json",
+        ["--pause-at-m", "30", "--resume-after-s", "1"],
+        {
+            "mission_succeeded": True,
+            "plan": go_100,
+            "collision": False,
+            "min_summary": {"supervisor_frames": 1},
+        },
+    )
     if args.suite == "agent":
-        return [
-            mission("m01_json_100", "mission_free_100", "missions/go_forward_100.json"),
-            mission(
-                "m06_pause_resume",
-                "mission_free_100",
-                "missions/go_forward_100.json",
-                ["--pause-at-m", "30", "--resume-after-s", "1"],
-            ),
+        return [m01, m06]
+
+    def qwen(case_id, scenario, instruction, extra=(), expect=None, pair_id=None):
+        case = mission(
+            case_id, scenario, "missions/go_forward_100.json", extra, expect,
+        )
+        case["args"] = [
+            "--scenario", scenario,
+            "--planner", "qwen",
+            "--instruction", instruction,
+            "--model", args.model,
+            "--adapter", "yolo_rule",
+            *common,
+            *record,
+            *extra,
         ]
+        if pair_id is not None:
+            case["pair_id"] = pair_id
+        if args.model_revision:
+            case["args"].extend(["--model-revision", args.model_revision])
+        return case
+
+    m02 = qwen(
+        "m02_qwen_100",
+        "mission_free_100",
+        "沿当前直道前进100米，最后停稳",
+        expect={"mission_succeeded": True, "plan": go_100, "collision": False},
+    )
+    if args.suite == "qwen":
+        return [m02]
+    if args.suite == "agent-full":
+        m03 = mission(
+            "m03_blocked_40",
+            "mission_blocked_40",
+            "missions/go_forward_100.json",
+            expect={
+                "mission_succeeded": False,
+                "final_state": "BLOCKED",
+                "plan": go_100,
+                "collision": False,
+            },
+        )
+        conditional = "若前方道路可通行，就前进100米并最终停稳；否则保持停车。"
+        m04_pair = "m04_qwen_visual_counterfactual"
+        m04_clear = qwen(
+            "m04_qwen_clear",
+            "mission_free_100",
+            conditional,
+            expect={
+                "mission_succeeded": True,
+                "plan": go_100,
+                "stop_reason": "goal_reached",
+                "collision": False,
+            },
+            pair_id=m04_pair,
+        )
+        m04_blocked = qwen(
+            "m04_qwen_blocked",
+            "mission_blocked_40",
+            conditional,
+            expect={
+                "mission_succeeded": True,
+                "plan": stop,
+                "stop_reason": "task_requested_stop",
+                "collision": False,
+            },
+            pair_id=m04_pair,
+        )
+        m05 = qwen(
+            "m05_qwen_plan_timeout",
+            "mission_free_100",
+            "沿当前直道前进100米，最后停稳",
+            ["--max-plan-s", "0.001"],
+            {
+                "mission_succeeded": False,
+                "final_state": "FAILED",
+                "plan_error": "plan_timeout",
+                "max_final_progress_m": 0.0,
+                "collision": False,
+            },
+        )
+        m07 = mission(
+            "m07_obstacle_off_lane",
+            "obstacle_off_lane",
+            "missions/go_forward_100.json",
+            expect={"mission_succeeded": True, "plan": go_100, "collision": False},
+        )
+        m08 = mission(
+            "m08_pedestrian_crossing",
+            "pedestrian_crossing",
+            "missions/go_forward_100.json",
+            expect={"collision": False, "min_summary": {"inference_completed": 1}},
+        )
+        return [m01, m02, m03, m04_clear, m04_blocked, m05, m06, m07, m08]
     if args.suite == "watchdog":
         return [mission(
             "watchdog_block_recover",
@@ -72,24 +176,6 @@ def build_cases(args, batch_id: str):
                 },
             },
         )]
-    if args.suite == "qwen":
-        case = mission(
-            "m02_qwen_100",
-            "mission_free_100",
-            "missions/go_forward_100.json",
-        )
-        case["args"] = [
-            "--scenario", "mission_free_100",
-            "--planner", "qwen",
-            "--instruction", "沿当前直道前进100米，最后停稳",
-            "--model", args.model,
-            "--adapter", "yolo_rule",
-            *common,
-            *record,
-        ]
-        if args.model_revision:
-            case["args"].extend(["--model-revision", args.model_revision])
-        return [case]
     if args.suite == "route":
         if not args.mission_file or not args.routes or not args.stations:
             raise ValueError("route 套件需要 --mission-file/--routes/--stations")
@@ -131,10 +217,33 @@ def build_cases(args, batch_id: str):
 def validate_summary(case, summary):
     failures = []
     expect = case.get("expect") or {}
+    mission = summary.get("mission") or {}
     if "mission_succeeded" in expect:
-        actual = bool((summary.get("mission") or {}).get("mission_succeeded"))
+        actual = bool(mission.get("mission_succeeded"))
         if actual != bool(expect["mission_succeeded"]):
             failures.append("mission_succeeded=%s" % actual)
+    if "plan" in expect:
+        actual = (mission.get("validated_plan") or {}).get("plan")
+        if actual != expect["plan"]:
+            failures.append("validated_plan=%s, expected %s" % (actual, expect["plan"]))
+    for key in ("final_state", "plan_error", "stop_reason"):
+        if key in expect and mission.get(key) != expect[key]:
+            failures.append("%s=%s, expected %s" % (key, mission.get(key), expect[key]))
+    if "collision" in expect:
+        actual = bool(mission.get("collision"))
+        if actual != bool(expect["collision"]):
+            failures.append("collision=%s" % actual)
+    if "max_final_progress_m" in expect:
+        try:
+            actual = float(mission.get("final_progress_m"))
+            valid = math.isfinite(actual) and actual <= float(expect["max_final_progress_m"])
+        except (TypeError, ValueError):
+            valid = False
+        if not valid:
+            failures.append(
+                "final_progress_m=%s, expected <= %s"
+                % (mission.get("final_progress_m"), expect["max_final_progress_m"])
+            )
     for key, minimum in (expect.get("min_summary") or {}).items():
         actual = int(summary.get(key) or 0)
         if actual < int(minimum):
@@ -191,7 +300,7 @@ def temporal_pairs(cases):
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--suite", required=True,
-                        choices=("agent", "watchdog", "qwen", "temporal", "route"))
+                        choices=("agent", "agent-full", "watchdog", "qwen", "temporal", "route"))
     parser.add_argument("--python", default=sys.executable)
     parser.add_argument("--town", default=None)
     parser.add_argument("--seed", type=int, default=None)

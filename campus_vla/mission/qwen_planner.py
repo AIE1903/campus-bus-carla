@@ -15,7 +15,7 @@ from ..config import MISSION_MAX_DISTANCE_M, MISSION_MIN_DISTANCE_M
 from .planner import PlannerUnavailable
 from .schema import MissionRequest, PlannerOutput
 
-PROMPT_VERSION = "mission-prompt-v3"
+PROMPT_VERSION = "mission-prompt-v5"
 DEFAULT_MODEL_ID = "Qwen/Qwen2.5-VL-7B-Instruct"
 
 _REQUIRED_MODULES = ("torch", "transformers", "qwen_vl_utils", "PIL")
@@ -42,6 +42,9 @@ def _system_prompt(
         "可用技能：",
         *[f"{index}. {text}" for index, text in enumerate(skills, 1)],
         f"distance_m 必须在 [{min_distance_m:.1f}, {max_distance_m:.1f}] 米之间。",
+        "除有序路线技能外，skills 必须恰好只有 1 项，不能组合多个技能。",
+        "go_forward 已包含到目标后自动减速、停车并确认停稳；即使用户说“后停车／停稳／保持静止”，也不要在 go_forward 后追加 stop，否则计划会因 multiple_skills 被拒绝。",
+        "只有用户明确要求立即停车、保持停车，或当前道路不可通行时，才单独输出 stop。",
         "只根据当前图像判断道路是否可通行；被车辆、行人或障碍物占用时选择 stop。",
         "不输出坐标、油门、刹车、转向或未列出的技能；不确定时选择 stop。",
     ]
@@ -52,8 +55,10 @@ def _system_prompt(
     if "follow_route" in allowed_skills or "stop_at_station" in allowed_skills:
         lines.append("路线任务可输出多个有序路线技能，但只能使用上面列出的 ID；站点任务完成后才执行下一段。")
     lines.extend([
-        '输出示例：{"version": 1, "skills": [{"name": "go_forward", "distance_m": 100.0}]}',
-        '或：{"version": 1, "skills": [{"name": "stop"}]}',
+        '输出 go_forward 时，skills 数组到这一项就结束，不得出现第二项。',
+        '前进任务示例（用户：向前行驶50米，然后减速停下）：{"version": 1, "skills": [{"name": "go_forward", "distance_m": 50.0}]}',
+        '另一前进任务示例（用户：沿当前直道前进100米）：{"version": 1, "skills": [{"name": "go_forward", "distance_m": 100.0}]}',
+        '立即停车示例（用户：保持停车，不要起步）：{"version": 1, "skills": [{"name": "stop"}]}',
     ])
     return "\n".join(lines)
 

@@ -26,6 +26,8 @@ from .executor import MissionExecutor, MissionSnapshot
 from .planner import PlannerUnavailable
 from .rule import MissionRule
 from .schema import (
+    MISSION_CONTRACT_VERSION,
+    MISSION_PARSER_VERSION,
     MissionPlanParser,
     MissionRequest,
     MissionState,
@@ -326,6 +328,8 @@ def run_mission_session(
                 "plan_parsed",
                 mission_id=mission_id,
                 plan=parsed.canonical(),
+                parser_version=MISSION_PARSER_VERSION,
+                normalization=parsed.normalization,
             )
             accepted_at_s = float(env.world_time)
             validated = validator.validate(
@@ -534,6 +538,8 @@ def run_mission_session(
         "instruction": instruction,
         "image_file": image_file,
         "raw_text": raw_text,
+        "parser_version": MISSION_PARSER_VERSION,
+        "normalization": validated.normalization if validated is not None else None,
         "validated_plan": validated.as_dict() if validated is not None else None,
         "executed_plan": (
             executor.plan.as_dict() if executor.plan is not None else None
@@ -571,6 +577,8 @@ def run_mission_session(
         "plan_worker": plan_worker,
         "mission_config": {
             **executor.describe(),
+            "mission_contract_version": MISSION_CONTRACT_VERSION,
+            "mission_parser_version": MISSION_PARSER_VERSION,
             "min_distance_m": parser.min_distance_m,
             "max_distance_m": parser.max_distance_m,
             "max_plan_observation_age_s": validator.max_observation_age_s,

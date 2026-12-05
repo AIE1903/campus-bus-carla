@@ -40,6 +40,7 @@ from campus_vla.mission.planner import JsonMissionPlanner, PlannerUnavailable  #
 from campus_vla.mission.qwen_planner import QwenMissionPlanner  # noqa: E402
 from campus_vla.mission.rule import MissionRule  # noqa: E402
 from campus_vla.mission.runner import generate_mission_id, run_mission_session  # noqa: E402
+from campus_vla.mission.schema import MISSION_CONTRACT_VERSION, MISSION_PARSER_VERSION  # noqa: E402
 from campus_vla.recorder import Recorder  # noqa: E402
 from campus_vla.run_info import git_state  # noqa: E402
 from campus_vla.traj import (  # noqa: E402
@@ -201,6 +202,8 @@ def main() -> int:
             route_follower=route_follower,
         ).describe()
         mission_config.update({
+            "mission_contract_version": MISSION_CONTRACT_VERSION,
+            "mission_parser_version": MISSION_PARSER_VERSION,
             "min_distance_m": MISSION_MIN_DISTANCE_M,
             "max_distance_m": MISSION_MAX_DISTANCE_M,
             "max_plan_observation_age_s": MISSION_MAX_PLAN_OBSERVATION_AGE_S,
@@ -224,7 +227,8 @@ def main() -> int:
             "fault_injection": (
                 _adapter_config(obstacle) if args.fault_block_s > 0.0 else None
             ),
-            "mission_schema_version": 1,
+            "mission_schema_version": MISSION_CONTRACT_VERSION,
+            "mission_parser_version": MISSION_PARSER_VERSION,
             "mission_config": mission_config,
             "mission_id": mission_id,
             "mission_instruction": instruction,

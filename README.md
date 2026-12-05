@@ -390,9 +390,14 @@ python scripts/run_mission.py --scenario mission_free_100 `
 
 # 真实批次：逐 run 保存命令、日志、summary 和 manifest；dry-run 不执行
 python scripts/run_validation_matrix.py --suite agent --dry-run
+python scripts/run_validation_matrix.py --suite agent-full --town Town10HD_Opt --dry-run
 python scripts/run_validation_matrix.py --suite watchdog
 python scripts/run_validation_matrix.py --suite temporal --seeds 11,22,33
 ```
+
+`agent-full` 覆盖 M01–M08（M04 为两例，共 9 次运行），逐例核对实际技能计划、任务终态、碰撞与超时；
+持续占道的 `BLOCKED` 和强制规划超时不会被误记为任务成功。`agent`／`qwen` 仍是快速单项套件，
+不替代完整矩阵。
 
 Undergarden registry 用 `scripts/run_undergarden_shuttle_bus.py --export-only --export-dir <dir>` 从同一 GlobalRoutePlanner 路线导出；`scenarios/mission_undergarden.yaml` 固定 Road 16 起点。随后用 `--suite route` 和导出的三份 JSON 运行 C 的跟随器。LocalPlanner 旧指标不能归给 Pure Pursuit。
 
@@ -404,7 +409,7 @@ Undergarden registry 用 `scripts/run_undergarden_shuttle_bus.py --export-only -
 离线计划评估用 `evidence_mode=static_saved/qwen_live` 区分预填文本与实际模型调用；
 `--strict` 校验结构／图像配对，`--require-visual` 进一步要求真实 Qwen 视觉证据。
 
-**当前边界**：直道、路线／多站执行链和纯 Python 测试已完成，路线有多站平面 FakeEnv 端到端证据；没有运行真实 CARLA 或真实 Qwen，不能宣称 100 m 闭环、真实停准、视觉反事实或多图收益已经验收。完整契约、状态表、记录字段和未实现项见
+**当前边界**：直道、路线／多站执行链和纯 Python 测试已完成，路线有多站平面 FakeEnv 端到端证据；2026-12-05 已做真实 Qwen 离线对照，直接距离计划的重复 `stop` 经 `mission-parser-v2` 精确归一化后为 **5/5**，多图只有空路输入证据。没有运行真实 CARLA，不能宣称 100 m 闭环、真实停准、占道视觉反事实或动态多图收益已经验收。完整契约、状态表、记录字段和未实现项见
 [`docs/mission-agent.md`](docs/mission-agent.md)。
 
 ---

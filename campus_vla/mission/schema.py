@@ -9,6 +9,8 @@
 ``mission_id / plan_id / revision`` 由运行器分配，不允许出现在载荷里。解析器
 只接受整段文本（可去最外层代码围栏），不从散文里截取看似 JSON 的子串；重复键、
 未知字段、非有限数、布尔冒充数值和越界距离都拒绝，而不是截断或猜测。
+``mission-parser-v2`` 只额外归一化“一个 go_forward 后紧跟一个冗余 stop”的精确形式，
+并在 ``normalization`` 中留痕；其他多技能组合仍按原规则拒绝。
 """
 
 from __future__ import annotations
@@ -28,6 +30,11 @@ from ..config import (
 
 #: 超过这个长度的模型原文直接拒绝，避免把异常长文本写进记录。
 MAX_PLAN_TEXT_CHARS = 20_000
+
+#: JSON 载荷仍使用 version=1；解析／契约变更独立记录，避免旧任务文件失效。
+MISSION_CONTRACT_VERSION = 2
+MISSION_PARSER_VERSION = "mission-parser-v2"
+REDUNDANT_TERMINAL_STOP_REMOVED = "redundant_terminal_stop_removed"
 
 _TOP_LEVEL_FIELDS = {"version", "skills"}
 _SKILL_FIELDS = {
@@ -116,6 +123,7 @@ class ParsedMissionPlan:
 
     version: int
     skills: Tuple[MissionSkill, ...]
+    normalization: Optional[str] = None
 
     def canonical(self) -> Dict[str, Any]:
         return {
@@ -190,6 +198,8 @@ class ValidatedMissionPlan:
     prompt_version: Optional[str] = None
     model_commit_hash: Optional[str] = None
     validation_status: str = "valid"
+    parser_version: str = MISSION_PARSER_VERSION
+    normalization: Optional[str] = None
 
     @property
     def skills(self) -> Tuple[MissionSkill, ...]:
@@ -208,6 +218,8 @@ class ValidatedMissionPlan:
             "model_commit_hash": self.model_commit_hash,
             "prompt_version": self.prompt_version,
             "validation_status": self.validation_status,
+            "parser_version": self.parser_version,
+            "normalization": self.normalization,
             "plan": self.payload.canonical(),
         }
 
@@ -298,6 +310,20 @@ class MissionPlanParser:
         skills = data.get("skills")
         if not isinstance(skills, list) or not skills:
             raise PlanParseError("empty_skills", "skills 必须是非空列表")
+        if (
+            len(skills) == 2
+            and isinstance(skills[0], dict)
+            and skills[0].get("name") == "go_forward"
+            and isinstance(skills[1], dict)
+            and skills[1].get("name") == "stop"
+        ):
+            forward = self._validate_payload({"version": version, "skills": [skills[0]]})
+            self._validate_payload({"version": version, "skills": [skills[1]]})
+            return ParsedMissionPlan(
+                version=1,
+                skills=forward.skills,
+                normalization=REDUNDANT_TERMINAL_STOP_REMOVED,
+            )
         if len(skills) != 1:
             if not all(
                 isinstance(item, dict) and item.get("name") in ROUTE_SKILLS
@@ -474,6 +500,7 @@ class MissionValidator:
             model_revision=output.model_revision,
             prompt_version=output.prompt_version,
             model_commit_hash=output.model_commit_hash,
+            normalization=parsed.normalization,
         )
 
 
