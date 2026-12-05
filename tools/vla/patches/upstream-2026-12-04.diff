@@ -1,0 +1,132 @@
+diff --git a/Bench2Drive/bench2drive/leaderboard/leaderboard/utils/route_parser.py b/Bench2Drive/bench2drive/leaderboard/leaderboard/utils/route_parser.py
+index c738d23..0bb6fe2 100644
+--- a/Bench2Drive/bench2drive/leaderboard/leaderboard/utils/route_parser.py
++++ b/Bench2Drive/bench2drive/leaderboard/leaderboard/utils/route_parser.py
+@@ -129,7 +129,7 @@ class RouteParser(object):
+                 scenario_config.name = scenario.attrib.get('name')
+                 scenario_config.type = scenario.attrib.get('type')
+ 
+-                for elem in scenario.getchildren():
++                for elem in list(scenario):  # py3.9: getchildren() removed
+                     if elem.tag == 'trigger_point':
+                         scenario_config.trigger_points.append(convert_elem_to_transform(elem))
+                     elif elem.tag == 'other_actor':
+diff --git a/Bench2Drive/bench2drive/leaderboard/team_code/unidrivevla_b2d_agent.py b/Bench2Drive/bench2drive/leaderboard/team_code/unidrivevla_b2d_agent.py
+index f0fad26..6a40a9e 100755
+--- a/Bench2Drive/bench2drive/leaderboard/team_code/unidrivevla_b2d_agent.py
++++ b/Bench2Drive/bench2drive/leaderboard/team_code/unidrivevla_b2d_agent.py
+@@ -250,6 +250,7 @@ class UniDriveVLAB2DAgent(autonomous_agent.AutonomousAgent):
+ 
+     def setup(self, path_to_conf_file):
+         self.device = "cuda"
++        torch.manual_seed(0)  # NOTE(local patch): 一次性种子，之后每帧自然采样
+         self.track = autonomous_agent.Track.SENSORS
+ 
+         self.step = -1
+@@ -540,18 +541,48 @@ class UniDriveVLAB2DAgent(autonomous_agent.AutonomousAgent):
+             if isinstance(inputs[key], torch.Tensor):
+                 inputs[key] = inputs[key].to(self.device)
+ 
++        # NOTE(local patch): 第 0 帧抓一次输入，供离线复现
++        try:
++            import os as _os, numpy as _np
++            if _os.environ.get('AGENT_DUMP') and int(self.step) == 0:
++                _d = _os.environ['AGENT_DUMP']
++                _os.makedirs(_d, exist_ok=True)
++                _np.save(_os.path.join(_d, 'img.npy'),
++                         _np.stack([x.detach().cpu().numpy() if hasattr(x, 'detach') else _np.asarray(x) for x in inputs['img']]))
++                for _k in ('projection_mat', 'ego_status', 'gt_ego_fut_cmd', 'image_wh', 'timestamp'):
++                    _v = inputs.get(_k)
++                    if _v is None: continue
++                    if hasattr(_v, 'detach'): _v = _v.detach().cpu().numpy()
++                    _np.save(_os.path.join(_d, _k + '.npy'), _np.asarray(_v))
++                try:
++                    import pickle as _pk
++                    _mets = inputs.get('img_metas')
++                    if hasattr(_mets, 'data'): _mets = _mets.data
++                    with open(_os.path.join(_d, 'img_metas.pkl'), 'wb') as _pf:
++                        _pk.dump(_mets, _pf)
++                except Exception as _e2:
++                    open(_os.path.join(_d, 'metas_err.txt'), 'w').write(repr(_e2))
++                with open(_os.path.join(_d, 'meta.txt'), 'w') as _f:
++                    _f.write('step=%s command=%s\n' % (self.step, command))
++        except Exception:
++            pass
++
+         # Run model - UniDriveVLA uses the same interface
+-        outputs = self.model(
+-            img=inputs['img'],
+-            img_metas=inputs['img_metas'],
+-            projection_mat=inputs['projection_mat'],
+-            ego_status=inputs.get('ego_status'),
+-            gt_ego_fut_cmd=inputs['gt_ego_fut_cmd'],
+-            image_wh=inputs['image_wh'],
+-            timestamp=inputs['timestamp'],
+-            rescale=True,
+-            return_loss=False,
+-        )
++        # NOTE(local patch): 模型是混合精度（VLM bf16 + 其余 fp32），官方训练用 deepspeed bf16；
++        # 推理侧这里补一层 autocast，否则首个 tick 会在 motion head 报 dtype 不匹配。
++        autocast_ctx = torch.autocast("cuda", dtype=torch.bfloat16, enabled=torch.cuda.is_available())
++        with autocast_ctx:
++            outputs = self.model(
++                img=inputs['img'],
++                img_metas=inputs['img_metas'],
++                projection_mat=inputs['projection_mat'],
++                ego_status=inputs.get('ego_status'),
++                gt_ego_fut_cmd=inputs['gt_ego_fut_cmd'],
++                image_wh=inputs['image_wh'],
++                timestamp=inputs['timestamp'],
++                rescale=True,
++                return_loss=False,
++            )
+ 
+         # control - aligned with HiP-AD
+         plan_temp_name = 'plan_speed_5hz'
+@@ -599,6 +630,20 @@ class UniDriveVLAB2DAgent(autonomous_agent.AutonomousAgent):
+         self.pid_metadata['command_text'] = B2D_COMMAND_MAP.get(command, "LANE FOLLOW")
+         self.pid_metadata['target_point'] = [float(dummy_target[0]), float(dummy_target[1])]
+ 
++        # NOTE(local patch): 逐步轨迹，用于诊断闭环为何停住
++        try:
++            import os as _os
++            _trace = _os.environ.get('AGENT_TRACE')
++            if _trace:
++                _rec = {'step': int(self.step), 'speed': float(ego_speed),
++                        'command': int(command), 'steer': float(control.steer),
++                        'throttle': float(control.throttle), 'brake': float(control.brake),
++                        'plan_last': (pred_temp_traj[-1].tolist() if hasattr(pred_temp_traj, '__getitem__') else None)}
++                with open(_trace, 'a') as _f:
++                    _f.write(json.dumps(_rec) + chr(10))
++        except Exception:
++            pass
++
+         metric_info = self.get_metric_info()
+         self.metric_info[self.step] = metric_info
+ 
+diff --git a/Bench2Drive/bench2drive/scenario_runner/srunner/tools/route_parser.py b/Bench2Drive/bench2drive/scenario_runner/srunner/tools/route_parser.py
+index 89f1995..a81ec6a 100755
+--- a/Bench2Drive/bench2drive/scenario_runner/srunner/tools/route_parser.py
++++ b/Bench2Drive/bench2drive/scenario_runner/srunner/tools/route_parser.py
+@@ -80,7 +80,7 @@ class RouteParser(object):
+                 scenario_config.name = scenario.attrib.get('name')
+                 scenario_config.type = scenario.attrib.get('type')
+ 
+-                for elem in scenario.getchildren():
++                for elem in list(scenario):  # py3.9
+                     if elem.tag == 'trigger_point':
+                         scenario_config.trigger_points.append(convert_elem_to_transform(elem))
+                     elif elem.tag == 'other_actor':
+diff --git a/Bench2Drive/bench2drive/scenario_runner/srunner/tools/scenario_parser.py b/Bench2Drive/bench2drive/scenario_runner/srunner/tools/scenario_parser.py
+index 0de98fa..cc8c022 100755
+--- a/Bench2Drive/bench2drive/scenario_runner/srunner/tools/scenario_parser.py
++++ b/Bench2Drive/bench2drive/scenario_runner/srunner/tools/scenario_parser.py
+@@ -68,7 +68,7 @@ class ScenarioConfigurationParser(object):
+                 config.name = scenario_config_name
+                 config.type = scenario_config_type
+ 
+-                for elem in scenario.getchildren():
++                for elem in list(scenario):  # py3.9
+                     # Elements with special parsing
+                     if elem.tag == 'ego_vehicle':
+                         config.ego_vehicles.append(ActorConfigurationData.parse_from_node(elem, 'hero'))
