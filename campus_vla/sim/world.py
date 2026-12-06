@@ -333,7 +333,9 @@ class CarlaEnv:
             frame = CameraFrame(
                 camera_id=spec.camera_id,
                 sensor_frame=int(image.frame),
-                sim_timestamp=float(image.timestamp.elapsed_seconds),
+                # CARLA 0.9.16 的 image.timestamp 可能是普通 float（老 API 是 Timestamp），
+                # 这里与 ego_state 的写法保持一致，两种都吃
+                sim_timestamp=float(getattr(image.timestamp, "elapsed_seconds", image.timestamp)),
                 config_version=spec.config_version,
                 image=bgra[:, :, :3][:, :, ::-1].copy(),
             )
@@ -437,7 +439,8 @@ class CarlaEnv:
     @property
     def world_time(self) -> float:
         """CARLA 仿真时间（秒）。所有对齐都用它，不用 time.time()。"""
-        return float(self.world.get_snapshot().timestamp.elapsed_seconds)
+        ts = self.world.get_snapshot().timestamp
+        return float(getattr(ts, "elapsed_seconds", ts))
 
     @property
     def speed_mps(self) -> float:
