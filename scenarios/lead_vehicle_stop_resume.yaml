@@ -1,0 +1,18 @@
+name: lead_vehicle_stop_resume
+description: 跟随前车，前车停下后重新起步
+route_length_m: 85
+measure_recovery: true
+ego:
+  initial_speed_mps: 5
+targets:
+  - kind: scripted_lead
+    blueprint: vehicle.audi.tt
+    offset_m: 26
+    speed_mps: 3.2
+    stop_time_s: 5
+    release_time_s: 16
+expect:
+  collision: false
+  completed: true
+  stopped_for_interaction: true
+  max_recovery_time_s: 5

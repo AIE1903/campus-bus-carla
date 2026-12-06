@@ -10,8 +10,10 @@
         offset_m        纵向距离（米）
         lateral_m       横向偏移（米，正=右侧）
         trigger_time_s  仅 pedestrian：第几秒开始横穿
-        speed_mps       仅 pedestrian：横穿速度
+        trigger_ego_progress_m  仅 pedestrian：自车至少前进多少米才横穿
+        speed_mps       横穿或前车行驶速度
         cross_to_lateral_m  仅 pedestrian：横穿到哪一侧
+        stop_time_s, release_time_s  仅 scripted_lead：停车与重新出发的仿真时间
 
 行人不用 CARLA 的 AI 控制器，而是**逐帧脚本移动**：
     - 不依赖地图的导航网格（换了地图也能跑）
@@ -36,8 +38,9 @@ class CrossingWalker:
     direction_y: float
     speed_mps: float
     trigger_s: float
-    target_lateral_m: float
     carla: Any
+    distance_m: float
+    trigger_progress_m: float = 0.0
     travelled_m: float = 0.0
     _last_t: Optional[float] = None
 
@@ -45,8 +48,12 @@ class CrossingWalker:
     def started(self) -> bool:
         return self._last_t is not None
 
-    def update(self, sim_time: float) -> None:
-        if sim_time < self.trigger_s:
+    @property
+    def finished(self) -> bool:
+        return self.travelled_m >= self.distance_m
+
+    def update(self, sim_time: float, progress_m: float = 0.0) -> None:
+        if self.finished or sim_time < self.trigger_s or progress_m < self.trigger_progress_m:
             return
         if self._last_t is None:
             self._last_t = sim_time
@@ -57,13 +64,31 @@ class CrossingWalker:
         if dt <= 0:
             return
 
-        step = self.speed_mps * dt
+        step = min(self.speed_mps * dt, self.distance_m - self.travelled_m)
         self.travelled_m += step
         transform = self.actor.get_transform()
         location = transform.location
         location.x += self.direction_x * step
         location.y += self.direction_y * step
         self.actor.set_transform(self.carla.Transform(location, transform.rotation))
+
+
+@dataclass
+class ScriptedLead:
+    actor: Any
+    speed_mps: float
+    stop_s: float
+    release_s: float
+    last_s: float = 0.0
+
+    def update(self, time_s: float) -> None:
+        dt = max(0.0, time_s - self.last_s)
+        self.last_s = time_s
+        if self.stop_s <= time_s < self.release_s:
+            return
+        pose = self.actor.get_transform()
+        pose.location += pose.get_forward_vector() * (self.speed_mps * dt)
+        self.actor.set_transform(pose)
 
 
 class ScenarioRuntime:
@@ -76,6 +101,11 @@ class ScenarioRuntime:
         self.route_length_m = float(spec.get("route_length_m") or 0.0)
         self.targets: List[Any] = []
         self.walkers: List[CrossingWalker] = []
+        self.lead: Optional[ScriptedLead] = None
+        self._stopped_for_interaction = False
+        self._clear_at: Optional[float] = None
+        self._clear_progress = 0.0
+        self._recovery_time: Optional[float] = None
         self.traffic: Optional[TrafficFlow] = None
         self._start_time: float = 0.0
         self._build()
@@ -102,6 +132,12 @@ class ScenarioRuntime:
                     lateral_m=lateral_m,
                 )
                 self.targets.append(actor)
+                if kind == "scripted_lead":
+                    actor.set_simulate_physics(False)
+                    self.lead = ScriptedLead(
+                        actor, float(target["speed_mps"]),
+                        float(target["stop_time_s"]), float(target["release_time_s"]),
+                    )
 
         # 背景动态交通（可选）。放在目标之后，避免它占掉目标的出生点。
         traffic_cfg = self.spec.get("traffic")
@@ -136,8 +172,9 @@ class ScenarioRuntime:
                 direction_y=right.y * sign,
                 speed_mps=float(target.get("speed_mps") or 1.4),
                 trigger_s=float(target.get("trigger_time_s") or 0.0),
-                target_lateral_m=cross_to,
                 carla=self.carla,
+                distance_m=abs(cross_to - lateral_m),
+                trigger_progress_m=float(target.get("trigger_ego_progress_m", 0.0)),
             )
         )
         self.targets.append(actor)
@@ -153,8 +190,37 @@ class ScenarioRuntime:
                 因为场景文件里的 trigger_time_s 是相对时间。
         """
         t_rel = sim_time - self._start_time
+        measure_recovery = self.spec.get("measure_recovery")
+        progress = self.env.progress_m if self.walkers or measure_recovery else 0.0
         for walker in self.walkers:
-            walker.update(t_rel)
+            walker.update(t_rel, progress)
+        if self.lead is not None:
+            self.lead.update(t_rel)
+        if measure_recovery:
+            active = any(walker.started for walker in self.walkers) or (
+                self.lead is not None and t_rel >= self.lead.stop_s
+            )
+            clear = (bool(self.walkers) and all(walker.finished for walker in self.walkers)) or (
+                self.lead is not None and t_rel >= self.lead.release_s
+            )
+            speed = self.env.ego.get_velocity().length()
+            if active and not clear and speed <= 0.2:
+                self._stopped_for_interaction = True
+            if clear and self._clear_at is None:
+                self._clear_at, self._clear_progress = t_rel, progress
+            if (self._clear_at is not None and self._recovery_time is None
+                    and progress - self._clear_progress >= 3.0 and speed >= 1.0):
+                self._recovery_time = round(t_rel - self._clear_at, 2)
+
+    @property
+    def interaction_metrics(self) -> dict:
+        if not self.spec.get("measure_recovery"):
+            return {}
+        return {
+            "interaction_cleared_at_s": self._clear_at,
+            "stopped_for_interaction": self._stopped_for_interaction,
+            "recovery_time_s": self._recovery_time,
+        }
 
     @property
     def completed(self) -> bool:

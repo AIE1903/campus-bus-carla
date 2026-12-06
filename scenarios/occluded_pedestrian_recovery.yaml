@@ -1,0 +1,22 @@
+name: occluded_pedestrian_recovery
+description: 行人从停靠车辆后横穿，自车让行后恢复巡航
+route_length_m: 80
+measure_recovery: true
+ego:
+  initial_speed_mps: 5
+targets:
+  - kind: vehicle
+    blueprint: vehicle.volkswagen.t2
+    offset_m: 41
+    lateral_m: 3.5
+  - kind: pedestrian
+    offset_m: 45
+    lateral_m: 3.8
+    cross_to_lateral_m: -5.8
+    trigger_ego_progress_m: 28
+    speed_mps: 1.4
+expect:
+  collision: false
+  completed: true
+  stopped_for_interaction: true
+  max_recovery_time_s: 5

@@ -1,0 +1,9 @@
+{
+  "min_x": -1900.0,
+  "max_x": 600.0,
+  "min_y": 880.0,
+  "max_y": 1400.0,
+  "res_x": 2499,
+  "res_y": 519,
+  "pixel_map": "px = (x - min_x)/(max_x-min_x)*res_x ; py = (max_y - y)/(max_y-min_y)*res_y"
+}

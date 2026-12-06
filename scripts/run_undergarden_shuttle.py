@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import sys
 import time
@@ -40,6 +41,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--carla-root", type=Path, default=Path(r"D:\carla"))
     parser.add_argument("--port", type=int, default=2000)
+    parser.add_argument("--vehicle", help="exact CARLA vehicle blueprint ID")
+    parser.add_argument("--traffic-profile", choices=("light", "standard"))
+    parser.add_argument("--run-id", help="save the run summary under runs/")
     view = parser.add_mutually_exclusive_group()
     view.add_argument("--no-render", action="store_true", help="disable rendering for batch runs")
     view.add_argument("--follow", action="store_true", help="follow the shuttle in the CARLA window")
@@ -60,6 +64,16 @@ def main() -> int:
     road_map = world.get_map()
     if road_map.name.rsplit("/", 1)[-1] != "undergarden_real":
         raise SystemExit(f"Expected undergarden_real, got {road_map.name}")
+    library = world.get_blueprint_library()
+    buses = sorted(bp.id for bp in library.filter("vehicle.*campusbus*"))
+    vehicle_id = args.vehicle or (buses[0] if buses else VEHICLE)
+    if not library.filter(vehicle_id):
+        raise SystemExit(f"Vehicle blueprint {vehicle_id} is missing from this CARLA package.")
+    mixture = None
+    if args.traffic_profile:
+        from undergarden_mix import ShuttleMix
+
+        mixture = ShuttleMix(world, road_map, carla, vehicle_id, args.traffic_profile, STEP)
 
     start = road_map.get_waypoint_xodr(*START)
     router = GlobalRoutePlanner(road_map, 2.0)
@@ -83,12 +97,31 @@ def main() -> int:
     settings.no_rendering_mode = args.no_render
     vehicle = sensor = None
     collisions = []
+    station_results = []
+    distance = 0.0
+    completed = False
+    sim_steps = 0
+    run_dir = None
+    if args.run_id:
+        if Path(args.run_id).name != args.run_id or args.run_id in {".", ".."}:
+            parser.error("--run-id must be a directory name")
+        run_dir = Path(__file__).resolve().parents[1] / "runs" / args.run_id
+        run_dir.mkdir(parents=True, exist_ok=False)
+        (run_dir / "meta.json").write_text(json.dumps({
+            "map": road_map.name,
+            "carla_server_version": client.get_server_version(),
+            "carla_client_version": client.get_client_version(),
+            "vehicle": vehicle_id,
+            "traffic_profile": args.traffic_profile,
+            "rendering_enabled": not args.no_render,
+            "fixed_delta_seconds": STEP,
+        }, indent=2) + "\n", encoding="utf-8")
+    started = time.monotonic()
     try:
         world.apply_settings(settings)
-        library = world.get_blueprint_library()
         spawn = start.transform
         spawn.location.z += 1.15
-        vehicle = world.spawn_actor(library.find(VEHICLE), spawn)
+        vehicle = world.spawn_actor(library.find(vehicle_id), spawn)
         sensor = world.spawn_actor(
             library.find("sensor.other.collision"), carla.Transform(), attach_to=vehicle
         )
@@ -106,9 +139,8 @@ def main() -> int:
             {"dt": STEP, "base_min_distance": 1.5, "distance_ratio": 0.25},
             map_inst=road_map,
         )
-        distance = 0.0
         previous = vehicle.get_location()
-        print(f"START Road {START[0]} lane {START[1]:+d} s={START[2]} m", flush=True)
+        print(f"START Road {START[0]} lane {START[1]:+d} s={START[2]} m | {vehicle_id}", flush=True)
         next_report = 0.0
         for index, (name, stop, plan) in enumerate(legs):
             planner.set_global_plan(plan)
@@ -128,13 +160,16 @@ def main() -> int:
                     progress = distance
                     progress_tick = elapsed
                 wp = road_map.get_waypoint(position)
+                waiting = mixture is not None and mixture.update(vehicle, wp, speed)
+                if waiting:
+                    progress_tick = elapsed
                 in_stop_lane = (wp.road_id, wp.lane_id) == (stop.road_id, stop.lane_id)
                 closing = closing or (in_stop_lane and error <= 2.4)
                 if spectator is not None and elapsed % 2 == 0:
                     follow_vehicle(carla, spectator, vehicle)
                 now = time.monotonic()
                 if now >= next_report:
-                    state = "BRAKING" if closing else "DRIVING"
+                    state = "YIELDING" if waiting else ("BRAKING" if closing else "DRIVING")
                     print(
                         f"{state} | {speed * 3.6:4.1f} km/h | Road {wp.road_id} "
                         f"lane {wp.lane_id:+d} | {distance:.0f} m | next {index + 1}/{len(legs)} {name}",
@@ -149,11 +184,14 @@ def main() -> int:
                     vehicle.apply_control(brake)
                     if speed < 0.08:
                         break
+                elif waiting:
+                    vehicle.apply_control(brake)
                 else:
                     cruise = 9 if wp.is_junction else 16
                     planner.set_speed(min(cruise, max(5, error * 1.4)))
                     vehicle.apply_control(planner.run_step())
                 world.tick()
+                sim_steps += 1
                 elapsed += 1
             position = vehicle.get_location()
             wp = road_map.get_waypoint(position)
@@ -174,21 +212,54 @@ def main() -> int:
                 return 1
             print(f"STOP {name} | road={wp.road_id} lane={wp.lane_id:+d} "
                   f"s={wp.s:.1f} error={error:.1f} m distance={distance:.1f} m", flush=True)
+            station_results.append({
+                "name": name,
+                "road_id": wp.road_id,
+                "lane_id": wp.lane_id,
+                "s": round(wp.s, 2),
+                "target_error_m": round(error, 2),
+                "dwell_s": DWELL_SECONDS if index < len(legs) - 1 else 0,
+            })
             if index < len(legs) - 1:
                 print(f"WAIT | {DWELL_SECONDS} s (simulation time)", flush=True)
                 for _ in range(round(DWELL_SECONDS / STEP)):
+                    if mixture is not None:
+                        mixture.update(vehicle, wp, 0.0)
                     world.tick()
+                    sim_steps += 1
+        if collisions or (mixture is not None and not mixture.resumed_after_crossing):
+            print(f"FAIL | traffic interaction incomplete or collision: {collisions}", flush=True)
+            return 1
+        completed = True
         print(f"PASS | {distance:.1f} m, {len(legs) - 1} intermediate stops, no collisions")
         return 0
     finally:
         try:
+            if run_dir is not None:
+                wall_s = time.monotonic() - started
+                simulated_s = sim_steps * STEP
+                (run_dir / "summary.json").write_text(json.dumps({
+                    "completed": completed,
+                    "distance_m": round(distance, 2),
+                    "wall_s": round(wall_s, 2),
+                    "simulated_s": round(simulated_s, 2),
+                    "real_time_factor": round(simulated_s / wall_s, 2),
+                    "collision_count": len(collisions),
+                    "collision_actors": collisions,
+                    "stops": station_results,
+                    "traffic": mixture.summary() if mixture is not None else {},
+                }, indent=2) + "\n", encoding="utf-8")
             if sensor is not None:
                 sensor.stop()
                 sensor.destroy()
         finally:
             try:
-                if vehicle is not None:
-                    vehicle.destroy()
+                try:
+                    if mixture is not None:
+                        mixture.close()
+                finally:
+                    if vehicle is not None:
+                        vehicle.destroy()
             finally:
                 world.apply_settings(original)
 

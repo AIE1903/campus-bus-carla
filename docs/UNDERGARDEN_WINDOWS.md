@@ -32,7 +32,26 @@ $wheel = Join-Path $carla 'PythonAPI\carla\dist\carla-0.9.16-cp312-cp312-win_amd
 
 官方 0.9.16 打包版和同版 Python 客户端实测跑完 **1,218.7 米，四站停稳，零碰撞**。全程试跑使用 `--no-render`，地图 RGB 出图另行验证。当前是单程演示，起终点设在道路内侧，返程和行人暂未加入。
 
-仓库中的 [试跑脚本](../scripts/run_undergarden_shuttle.py) 和 [实机路网](../maps/undergarden_real.xodr) 与地图包内对应文件一致。
+## 用发布的地图跑进阶测试
+
+安装地图包并启动官方 CARLA 0.9.16 Windows 版后，在**项目仓库根目录**运行下列命令。Python 环境需要安装项目依赖和官方 0.9.16 客户端。以下示例使用默认端口 2000，每次只启动一项测试，等它结束后再运行下一项。
+
+```powershell
+$carla = 'D:\CARLA_0.9.16'
+python scripts/run_demo.py --scenario occluded_pedestrian_recovery --spawn-waypoint 11 -1 95 --adapter yolo_rule --duration 45 --run-id undergarden_crossing
+python scripts/run_eval.py runs/undergarden_crossing --out runs/undergarden_crossing/eval.json
+python scripts/run_demo.py --scenario lead_vehicle_stop_resume --spawn-waypoint 11 -1 95 --adapter yolo_rule --run-id undergarden_lead
+python scripts/run_eval.py runs/undergarden_lead --out runs/undergarden_lead/eval.json
+python scripts/run_undergarden_shuttle.py --carla-root $carla --follow --traffic-profile light --run-id undergarden_light
+```
+
+两项短测试都检查是否停稳、恢复巡航、跑完并全程无碰撞。综合测试跑完整条四站线路，双向交通和行人集中在 Road 11。自车根据脚本提供的位置让行，视觉避障由短测试单独检验。综合测试的站点、碰撞计数及仿真速度写入对应的 `runs` 目录。
+
+轻量档有 2 台背景校巴（每方向 1 台）、2 台轿车、1 名行人。把 `light` 改为 `standard` 可增加到 4 台背景校巴（每方向 2 台）、4 台轿车、2 名行人。每次重复运行使用新的 `--run-id`。仅检查综合线路时也可以用 `--no-render` 代替 `--follow`。进阶场景和脚本来自仓库，地图继续使用已发布的包。
+
+开画面跑综合测试时，可以在 CARLA 启动命令中使用 `-quality-level=Low -ResX=640 -ResY=360`，保留 `-dx12 -SystemSettings=Undergarden`。等地图加载完成后再启动测试脚本。
+
+如果打包版提供注册了的 `vehicle.*campusbus*` 蓝图，四站脚本会优先使用该车型，也可通过 `--vehicle` 指定蓝图 ID。当前公开包使用欧洲重卡。新校巴的 FBX 位于 [校巴素材目录](../assets/vehicles/CampusBus_AIE1903/README.md)，还需要完成车辆蓝图、物理配置、注册和 Windows 资产打包。
 
 ## 恢复原默认地图
 

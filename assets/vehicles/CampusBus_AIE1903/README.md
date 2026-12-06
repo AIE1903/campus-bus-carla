@@ -12,6 +12,8 @@
 | `previews/` | 前 3/4、侧、后 3/4 三张 800×600 Cycles 预览 |
 | `verify.txt` | 重导入验证报告（尺寸、骨名、权重、轮子姿态冒烟） |
 | `rig_real.py` / `render_real.py` / `verify_real.py` | 可复现的缩放/拆轮/绑定/渲染/验证脚本 |
+| `prepare_unreal_fbx.py` / `import_unreal.py` | 为 UE4.26 生成导入副本，制作轮子、碰撞、动画和车辆蓝图 |
+| `check_carla.py` | 在下园检查车型 ID、尺寸、轮子参数、起步、转向和停车 |
 
 ## 1. 尺寸与几何
 
@@ -70,7 +72,30 @@ CAMS = {
 }
 ```
 
-## 4. UE4.26 导入步骤
+## 4. 在 CARLA 0.9.16 制作车辆
+
+在启用了 Python、Editor Scripting Utilities 和 CarlaTools 车辆制作接口的 CARLA 源码工程中，可以运行下列命令。第一条把 Blender 的骨架对象命名为 `Armature`。UE4.26 导入时会剥掉这一层，保留 `Vehicle_Base` 和四个轮骨。把示例中的路径换成本机绝对路径。
+
+```powershell
+& $blender -b --python-exit-code 1 --python "$assets/prepare_unreal_fbx.py" -- "$output/SK_CampusBus_AIE1903.fbx"
+& $editorCmd $uproject -run=pythonscript "-script=`"$assets/import_unreal.py $output/SK_CampusBus_AIE1903.fbx`"" -unattended -nullrhi -nop4
+```
+
+资产位于 `/Game/Carla/Static/Bus/CampusBus_AIE1903`。脚本用车身网格生成凸包，并配置独立的轮子和动画蓝图。原型质量为 12,500 kg，前轮最大转向角为 33°，动力和悬架以模板为起点，尚待用实际校巴数据标定。需要注册时，备份工程的 `VehicleFactory.uasset`，然后将 `--register` 加到第二条命令的脚本参数内。车型 ID 为 `vehicle.aie1903.campusbus`，类型为 `bus`。
+
+Windows 打包时需要包含校巴目录的资产和更新过的 `/Game/Carla/Blueprints/Vehicles/VehicleFactory`。在下园打开 CARLA 后，运行 `python check_carla.py --port 2000` 进行基础车辆验证。
+
+当前本地原型已完成 Unreal 导入和 Windows 资产打包。官方 0.9.16 Windows 测试副本能枚举车型 ID，但生成车辆仍失败，起步、转向、停车和四站线路等待生成问题解决后验证。
+
+交叉测试中，校巴 ID 指向重卡蓝图时能生成，原有 Mustang ID 指向校巴蓝图时生成失败。另以约 11.35 × 2.55 × 2.77 m 的单一车身碰撞盒替换自动凸包并重新打包，校巴仍无法生成。这两组结果将排查范围缩小到校巴蓝图或其打包后的依赖，具体原因待定位。
+
+追加对照中，原样复制并重新打包的 Mustang 蓝图可正常生成。校巴仅绕过出生检查时可以实例化，读取到 12.0 m 车长、12,500 kg 质量和四个 54.4 cm 车轮，但试车高度异常上升 957.532 m，制动后速度仍有 91.364 m/s。该变体未通过测试，源码蓝图和注册表已恢复到测试前版本。
+
+将四个轮骨刚体的碰撞设置为 `NoCollision` 并重新打包后，默认出生检查仍拒绝生成。绕过检查时，试车结果与前一轮相同。需要在具备 PhysX 调试信息的构建中检查车身刚体、轮心和悬架受力，才能区分是碰撞几何还是车辆物理配置引发的问题。
+
+进一步检查发现四轮蓝图和安装项的附加偏移均为零。把继承的 `Wheel_Shape` 网格换成 PhysX 按轮径生成的球形碰撞后，Windows 0.9.16 打包副本在 Road 11 仍拒绝生成。本次保留默认出生检查，未进入驾驶测试。
+
+### 手工导入参考
 
 1. 在 `Content/Carla/Static/Vehicles/4Wheeled/` 下新建 `CampusBus_AIE1903/`。
 2. 导入 `CampusBus_AIE1903.fbx`：
@@ -90,7 +115,7 @@ CAMS = {
 - 原模型是 **单一静态网格**，本资产通过几何分区拆出四轮并做刚性蒙皮；轮拱/挡泥板附近可能有少量顶点被分到轮组，装车后如发现异常可在 Blender 里微调 `rig_real.py` 的分区阈值。
 - 原模型 **无内嵌贴图**，39 个材质以纯色为主；UE 里可能需要重新指定材质或做简化。
 - 包围盒宽度/高度包含后视镜与顶置设备；碰撞与车道占用应按车身本体尺寸复核。
-- 本次只完成资产与绑定；尚未在 UE/CARLA 中实机导入或跑场景。
+- 此原型保留固定车门。车灯、动态车门和六路相机标定需要单独配置和验证。
 
 ## 6. 来源与许可
 

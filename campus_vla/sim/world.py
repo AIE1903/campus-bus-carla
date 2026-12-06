@@ -83,6 +83,7 @@ class CarlaEnv:
         render: bool = True,
         ego_blueprint: Optional[str] = None,
         timeout_s: float = CARLA_TIMEOUT_S,
+        ego_waypoint: Optional[Tuple[int, int, float]] = None,
     ) -> None:
         import carla  # 延迟导入，见模块 docstring
 
@@ -94,6 +95,13 @@ class CarlaEnv:
         self.client.set_timeout(timeout_s)
         self.world = self.client.load_world(town) if town else self.client.get_world()
         self._check_map()
+        spawn_transform = None
+        if ego_waypoint is not None:
+            waypoint = self.world.get_map().get_waypoint_xodr(*ego_waypoint)
+            if waypoint is None or waypoint.lane_type != carla.LaneType.Driving:
+                raise RuntimeError(f"地图上没有指定的可驾驶出生点 {ego_waypoint}")
+            spawn_transform = waypoint.transform
+            spawn_transform.location.z += 0.5
 
         self._images: "queue.Queue[np.ndarray]" = queue.Queue()
         self._collided = False
@@ -114,7 +122,7 @@ class CarlaEnv:
         #   自动回收 actor；残留车辆会挤在新自车的出生点上，导致「车原地不动、
         #   真值量到别人」。
         self._cleanup_stale_actors()
-        self._spawn_ego(ego_blueprint)
+        self._spawn_ego(ego_blueprint, spawn_transform)
         self._attach_camera()
         self._attach_collision_sensor()
 
@@ -164,22 +172,26 @@ class CarlaEnv:
         if removed:
             self.world.tick()   # 让销毁生效，避免新 actor 撞到旧位置
 
-    def _spawn_ego(self, blueprint_id: Optional[str]) -> None:
+    def _spawn_ego(
+        self, blueprint_id: Optional[str], spawn_transform: Any = None
+    ) -> None:
         bps = self.world.get_blueprint_library()
         bp = bps.find(blueprint_id) if blueprint_id else self._pick_vehicle(bps)
         bp.set_attribute("role_name", ROLE_EGO)
 
-        spawn_points = self.world.get_map().get_spawn_points()
-        if not spawn_points:
-            raise RuntimeError("地图没有可用出生点")
-
-        point = spawn_points[0]
-        try:
-            self._ego = self.world.spawn_actor(bp, point)
-        except RuntimeError:
-            # 出生点被占（多半是上一次运行没回收干净）：清掉附近车辆再来一次
-            self._clear_near(point.location, radius=8.0)
-            self._ego = self.world.spawn_actor(bp, point)
+        if spawn_transform is not None:
+            self._ego = self.world.spawn_actor(bp, spawn_transform)
+        else:
+            spawn_points = self.world.get_map().get_spawn_points()
+            if not spawn_points:
+                raise RuntimeError("地图没有可用出生点")
+            point = spawn_points[0]
+            try:
+                self._ego = self.world.spawn_actor(bp, point)
+            except RuntimeError:
+                # 出生点被占（多半是上一次运行没回收干净）：清掉附近车辆再来一次
+                self._clear_near(point.location, radius=8.0)
+                self._ego = self.world.spawn_actor(bp, point)
 
         self._ego.set_autopilot(False)
         # ★ 先静置几帧。车刚生成时可能还在下落/悬挂回弹，这段时间油门无效，

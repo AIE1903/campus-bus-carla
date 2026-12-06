@@ -143,12 +143,12 @@ for name, pts in load_roads():
 # ---------------------------------------------------------------- 相机与视图
 cam_data = bpy.data.cameras.new("EditCam")
 cam_data.type = "ORTHO"
-cam_data.ortho_scale = max(w, h) * 1.02
+cam_data.ortho_scale = max(w, 700.0) * 1.02
 cam_data.clip_start = 0.1
 cam_data.clip_end = 5000
 cam = bpy.data.objects.new("EditCam", cam_data)
 scene.collection.objects.link(cam)
-cam.location = ((min_x + max_x) / 2, (min_y + max_y) / 2, 800)
+cam.location = ((min_x + max_x) / 2, 1120.0, 800)
 cam.rotation_euler = (0, 0, 0)
 scene.camera = cam
 
@@ -165,9 +165,10 @@ for area in bpy.context.screen.areas if bpy.context.screen else []:
             if space.type == "VIEW_3D":
                 space.region_3d.view_perspective = "ORTHO"
                 space.region_3d.view_rotation = (0.7071068, 0.7071068, 0.0, 0.0)
-                space.region_3d.view_location = ((min_x + max_x) / 2, (min_y + max_y) / 2, 0)
-                space.region_3d.view_distance = max(w, h) * 1.1
+                space.region_3d.view_location = ((min_x + max_x) / 2, 1120.0, 0)
+                space.region_3d.view_distance = max(w, 700.0) * 1.1
                 space.shading.type = "SOLID"
+                space.shading.color_type = "TEXTURE"   # 关键：实体模式下显示贴图
                 space.overlay.show_floor = False
                 space.overlay.show_axis_x = False
                 space.overlay.show_axis_y = False

@@ -385,6 +385,14 @@ def check_expectations(
                 continue
             add(key, f"{lo}~{hi} m", actual, actual is not None and lo <= float(actual) <= hi)
 
+        elif key == "max_recovery_time_s":
+            actual = metrics.get("recovery_time_s")
+            add(key, f"<= {want} s", actual, actual is not None and actual <= float(want))
+
+        elif key == "stopped_for_interaction":
+            actual = metrics.get(key)
+            add(key, f"== {want}", actual, actual is bool(want))
+
         elif key == "false_stop_count":
             actual = metrics.get("false_stop_count")
             add(key, f"<= {want}", actual, actual is not None and actual <= int(want))

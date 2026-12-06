@@ -1,6 +1,48 @@
 # 校园地图材料
 
-本目录是「把 LG600 校园搬进 CARLA」的**源材料**。
+本目录包含下园和 LG600 的地图材料。
+
+## 下园实机路网
+
+[`undergarden_real.xodr`](undergarden_real.xodr) 是已加载到下园关卡的 RoadRunner 路网，含高程、20 条道路和 2 个路口。它与 RoadRunner 导出的 `Campus_CARLA/Exports/campus_roadnet_elev.xodr` 一致。源码版 CARLA 的运行路径是 `Unreal/CarlaUE4/Content/undergarden/Maps/undergarden_real/OpenDrive/undergarden_real.xodr`。
+
+[`undergarden.xodr`](undergarden.xodr) 是旧版车道绘制工具使用的工作文件。复现 `undergarden_real` 关卡时使用带 `_real` 后缀的文件。路网文件需要配合下园的 UE 关卡和资源一起使用。
+
+### Road 16 到 Road 10 校巴单程
+
+按标注图选本方向的四个站，先在行车道内停车。沿途停稳等待 5 秒仿真时间，再驶向下一站。到 Road 10 终点停车结束。测试使用重卡替代校巴。
+
+| 顺序 | 位置 | 道路、车道、里程 |
+|---|---|---|
+| 起点 | 运动场端 | Road 16，+1，317 m |
+| 1 | 运动场旁弯道 | Road 16，+1，173 m |
+| 2 | 篮球场旁 | Road 4，+1，103 m |
+| 3 | 主直道 | Road 11，+1，114 m |
+| 4 | Road 10 上的圈选区 | Road 10，−1，46 m |
+| 终点 | Road 10 末端前的临时停车点 | Road 10，−1，105 m |
+
+实机连续试跑 1,218.3 米，四站和终点均停稳，碰撞传感器未报告事件。重卡在 Road 16 更靠末端的位置无法稳定生成，在 Road 10 约 113 米处会偏离并卡住，因此演示保留上述起终点。
+
+双击 `D:\carla\open_undergarden.bat`，等 CARLA 窗口显示校园。保留该窗口，打开 PowerShell，在没有其他仿真客户端控制时间步的场景运行。
+
+```powershell
+Set-Location "D:\projects\campus-bus-carla"
+& "C:\Users\20552\.conda\envs\carla-vla\python.exe" -u scripts/run_undergarden_shuttle.py --follow
+```
+
+CARLA 窗口会显示车后方的跟车视角。PowerShell 每秒显示一次车速、道路、累计距离和下一站。`STOP` 表示停车，`WAIT` 表示停站等待，`PASS` 表示全程完成。提前结束时，在 PowerShell 按 `Ctrl+C`。
+
+### 下园短程测试
+
+用下园启动脚本打开场景后，在团队仓库执行以下命令。测试会用重卡代替校巴，从 Road 11 的 `s=110 m` 开到 Road 4 的 `s=60 m` 附近停车，验证距离、速度和碰撞事件。请在没有其他仿真客户端控制时间步的场景里运行。
+
+```powershell
+& "C:\Users\20552\.conda\envs\carla-vla\python.exe" scripts/verify_undergarden_route.py
+```
+
+这是演示用停车点。若要做往返线路，需在场景中确认掉头位置，并在 RoadRunner 中接通返程车道。
+
+## LG600 源材料
 
 | 文件 | 是什么 |
 |---|---|

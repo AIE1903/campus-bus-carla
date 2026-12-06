@@ -109,6 +109,10 @@ def main() -> int:
         load_records(run_dir),
         route_length_m=float(route_length) if route_length else None,
     )
+    summary_file = run_dir / "summary.json"
+    if (spec or {}).get("measure_recovery") and summary_file.is_file():
+        summary = json.loads(summary_file.read_text(encoding="utf-8"))
+        result.update(summary.get("interaction", {}))
     checks = metrics.check_expectations(result, (spec or {}).get("expect"))
 
     print(f"run       : {run_dir.name}")
