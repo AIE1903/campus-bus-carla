@@ -202,6 +202,119 @@ patch(
 )
 
 
+# ---------------------------------------------------------------- 免 flash-attn
+# 背景（2026-12-06 查上游源码后定）：这台机器要迁到没有 nvcc 的 Windows，
+# 而 attention.py 在**模块级**硬 import flash_attn —— 没装它连 import 都过不去，
+# det_vla_head / map_vla_head 又都从它取 MultiheadFlashAttention。
+# 推理只需要前向，所以用 PyTorch SDPA 顶掉，不动任何数值逻辑。
+#
+# 同一个问题上另一处依赖（自定义算子 deformable_aggregation）**不用改代码**：
+# 上游自带纯 torch 分支，把 config 里的 `use_deformable_func` 置 False 即走
+# `feature_sampling` + `multi_view_level_fusion`（见 blocks.py）。这条写在 README。
+ATTENTION_PY = "Bench2Drive/projects/mmdet3d_plugin/models/attention.py"
+
+patch(
+    "attention-sdpa-import",
+    ATTENTION_PY,
+    """from einops import rearrange
+try:
+    from flash_attn.flash_attn_interface import flash_attn_unpadded_kvpacked_func
+    print('Use flash_attn_unpadded_kvpacked_func')
+except:
+    from flash_attn.flash_attn_interface import  flash_attn_varlen_kvpacked_func as flash_attn_unpadded_kvpacked_func
+    print('Use flash_attn_varlen_kvpacked_func')
+from flash_attn.bert_padding import unpad_input, pad_input, index_first_axis
+""",
+    """from einops import rearrange
+# NOTE(vla-patch): flash-attn 改成可选依赖，缺它时整模块仍可 import。
+try:
+    from flash_attn.flash_attn_interface import flash_attn_unpadded_kvpacked_func
+    from flash_attn.bert_padding import unpad_input, pad_input, index_first_axis
+    FLASH_ATTN_AVAILABLE = True
+except ImportError:
+    flash_attn_unpadded_kvpacked_func = None
+    FLASH_ATTN_AVAILABLE = False
+
+    def unpad_input(*a, **k):
+        raise RuntimeError("flash-attn 未安装：unpad_input 只在 flash 分支里用到")
+
+    pad_input = index_first_axis = unpad_input
+
+
+def _sdpa_kvpacked(q, kv, causal=False, key_padding_mask=None,
+                   scale=None, dropout_p=0.0):
+    \"\"\"flash_attn ``*_kvpacked_func`` 的纯 torch 等价前向。
+
+    ``q``: (B, T, H, D)；``kv``: (B, S, 2, H, D)（k/v 在 dim=2 打包）。
+    只做前向：离线推理用不到 backward。
+    \"\"\"
+    qh = q.transpose(1, 2)
+    k = kv[:, :, 0].transpose(1, 2)
+    v = kv[:, :, 1].transpose(1, 2)
+    attn_mask = None
+    if key_padding_mask is not None:
+        # key_padding_mask: (B, S)，True = 该位置屏蔽
+        attn_mask = torch.zeros(
+            key_padding_mask.shape[0], 1, 1, key_padding_mask.shape[1],
+            dtype=q.dtype, device=q.device,
+        ).masked_fill(key_padding_mask[:, None, None, :], float("-inf"))
+    out = torch.nn.functional.scaled_dot_product_attention(
+        qh, k, v, attn_mask=attn_mask,
+        dropout_p=dropout_p, is_causal=causal, scale=scale,
+    )
+    return out.transpose(1, 2).contiguous()
+""",
+    "attention.py 在模块级硬 import flash-attn，没装它连 import 都过不去；改为可选并带 SDPA 等价前向。",
+)
+
+patch(
+    "attention-sdpa-forward",
+    ATTENTION_PY,
+    """        assert q.dtype in [torch.float16, torch.bfloat16] and kv.dtype in [torch.float16, torch.bfloat16]
+        assert q.is_cuda and kv.is_cuda
+""",
+    """        # NOTE(vla-patch): 无 flash-attn 或非 CUDA 时走 SDPA；这两条断言只对 flash 分支成立。
+        if not FLASH_ATTN_AVAILABLE or not q.is_cuda:
+            return _sdpa_kvpacked(
+                q, kv, causal=causal, key_padding_mask=key_padding_mask,
+                scale=self.softmax_scale,
+                dropout_p=self.dropout_p if self.training else 0.0,
+            ), None
+        assert q.dtype in [torch.float16, torch.bfloat16] and kv.dtype in [torch.float16, torch.bfloat16]
+        assert q.is_cuda and kv.is_cuda
+""",
+    "FlashAttention.forward 里 fp16+is_cuda 的硬断言，CPU 或 fp32 直接崩；加 SDPA 分支绕开。",
+)
+
+patch(
+    "attention-sdpa-device",
+    ATTENTION_PY,
+    """            attention_dropout=attn_drop, 
+            dtype=torch.float16, 
+            device='cuda',
+""",
+    """            attention_dropout=attn_drop, 
+            # NOTE(vla-patch): 原来写死 fp16 + cuda，CPU 上一构造就崩；交给外面控制。
+""",
+    "MultiheadFlashAttention 构造 FlashMHA 时写死 device='cuda'，非 CUDA 环境无法实例化。",
+)
+
+# 自定义算子 deformable_aggregation：**不需要写代码**。上游 blocks.py 自带一条
+# 纯 torch 分支（feature_sampling + multi_view_level_fusion），由 config 的这个开关
+# 选择；构造函数默认就是 False，只是官方 config 把它打开成了 True。
+patch(
+    "config-torch-deform-attn",
+    "Bench2Drive/projects/configs/unidrivevla_b2d_stage2_unified_2b.py",
+    "use_deformable_func = True\n",
+    "# NOTE(vla-patch): 置 False 改走上游自带的纯 torch 分支（feature_sampling +\n"
+    "# multi_view_level_fusion），免掉 deformable_aggregation 的 CUDA 扩展编译。\n"
+    "# 代价：与 CUDA kernel 不逐位一致（grid_sample 的边界语义略不同），结果要按\n"
+    "# 「非算子路径」标注，不能与官方数字直接比。\n"
+    "use_deformable_func = False\n",
+    "官方 config 打开 True 后必须有 deformable_aggregation CUDA 扩展；置 False 走上游自带纯 torch 路径。",
+)
+
+
 # ---------------------------------------------------------------- 执行
 def apply_one(repo, p, revert=False):
     path = os.path.join(repo, p["file"])
