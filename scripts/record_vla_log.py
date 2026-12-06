@@ -127,11 +127,16 @@ class VlaLogWriter:
         for fid in getattr(env, "buffered_frame_ids", lambda: [])():
             if fid <= self._last_written_frame:
                 continue
+            # 每帧的时间戳用它自己那批的 sensor 时间（六路取 span 内首帧即可）；
+            # 用当前 tick 的 sim_ts 会让同一批多帧共享一个时间戳 → 回放采样全错位
             res = env.multi_camera_frame_tolerant(fid, sim_ts, tolerance=self._frame_tolerance)
+            frame_ts = float(sim_ts)
+            if getattr(res, "frames", None):
+                frame_ts = float(res.frames[0].sim_timestamp)
             if not res.complete:
                 self.incomplete_ticks += 1
                 self._write_record({
-                    "frame_id": int(fid), "sim_ts": round(float(sim_ts), 4),
+                    "frame_id": int(fid), "sim_ts": round(float(frame_ts), 4),
                     "sync": {"status": "incomplete",
                              "tolerance": self._frame_tolerance,
                              "excluded": dict(res.excluded)},
@@ -149,7 +154,7 @@ class VlaLogWriter:
 
             self._write_record({
                 "frame_id": int(fid),
-                "sim_ts": round(float(sim_ts), 4),
+                "sim_ts": round(float(frame_ts), 4),
                 "ego": {"x": float(ego_pose.x_m), "y": float(ego_pose.y_m),
                         "z": float(ego_pose.z_m), "yaw": float(ego_pose.yaw_deg),
                         "roll": float(ego_pose.roll_deg), "pitch": float(ego_pose.pitch_deg)},
