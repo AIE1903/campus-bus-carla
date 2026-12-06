@@ -471,6 +471,7 @@ scripts/             run_demo / run_eval / summarize_run / annotate_run /
 docs/                DEPLOY.md（部署指南）
                      campus-import-report.md（地图导入全流程）
                      vla-contract.md（为什么要这层契约）
+                     vla-replay.md（离线回放：录制格式、采样、指标与验收门）
                      roadmap.md（提案 vs 现状、gap、各方向的成本与风险）
                      meeting-onepager.md（组会一页纸）
                      meeting-2026-11-27.md（11.27 组会纪要，任务与负责人）
