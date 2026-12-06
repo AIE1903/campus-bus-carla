@@ -24,6 +24,11 @@ ROUTE_PARSERS = [
     "Bench2Drive/bench2drive/scenario_runner/srunner/tools/scenario_parser.py",
 ]
 
+#: mmcv 补丁用的前缀。mmcv 有两种来源：仓库里的 `third_party/mmcv-1.7.2`（editable 安装，
+#: Linux 常用），或 `pip install mmcv==1.7.2` 装进 site-packages（Windows 上更省事）。
+#: 用 `--mmcv-dir` 指定后者时，下面所有以该前缀开头的补丁会改到那个目录去。
+MMCV_PREFIX = "third_party/mmcv-1.7.2/"
+
 # ---------------------------------------------------------------- 补丁定义
 PATCHES = []
 
@@ -345,6 +350,86 @@ new_file(
     "没有 CUDA 扩展时 mmcv.ops 无法 import（mmdet 会连带失败）；给个只报错的空壳。",
 )
 
+# mmcv.parallel 在**导入期**硬 import deepspeed（两个模块）。deepspeed 在 Windows 上
+# 要编译，且推理完全用不到 —— 改成可选，缺它时给个占位类，别让 import 炸掉。
+patch(
+    "mmcv-deepspeed-optional",
+    "third_party/mmcv-1.7.2/mmcv/parallel/__init__.py",
+    """from .deepspeed_parallel import MMDeepSpeedEngine
+from .deepspeed_inference import MMDeepSpeedInferenceEngine
+""",
+    """# NOTE(vla-patch): deepspeed 改成可选依赖。mmcv.parallel 在导入期就 import 它，
+# 而 Windows 上装 deepspeed 要编译；推理路径根本用不到这两种 engine。
+try:
+    from .deepspeed_parallel import MMDeepSpeedEngine
+    from .deepspeed_inference import MMDeepSpeedInferenceEngine
+except ImportError:  # pragma: no cover - 只在没装 deepspeed 时走到
+    class _UnavailableEngine:
+        def __init__(self, *args, **kwargs):
+            raise RuntimeError("未安装 deepspeed：本项目的推理路径不需要它")
+
+    MMDeepSpeedEngine = MMDeepSpeedInferenceEngine = _UnavailableEngine
+""",
+    "mmcv.parallel 导入期硬依赖 deepspeed；Windows 上装不了，推理也用不到，改成可选。",
+)
+
+# mmcv 还有三处在模块级 import deepspeed（都在训练路径上，推理用不到）。
+# Windows 装 deepspeed 要编译，所以统一改成可选；缺它时给 None，用到才报错。
+patch(
+    "mmcv-deepspeed-opt-checkpoint",
+    "third_party/mmcv-1.7.2/mmcv/runner/checkpoint.py",
+    """from typing import Callable, Dict, List, Optional, Tuple, Union
+import deepspeed
+""",
+    """from typing import Callable, Dict, List, Optional, Tuple, Union
+# NOTE(vla-patch): deepspeed 可选（只在 deepspeed checkpoint 相关路径用到）
+try:
+    import deepspeed
+except ImportError:  # pragma: no cover
+    deepspeed = None
+""",
+    "checkpoint.py 模块级 import deepspeed；训练才用得到，推理不需要。",
+)
+
+patch(
+    "mmcv-deepspeed-opt-baserunner",
+    "third_party/mmcv-1.7.2/mmcv/runner/base_runner.py",
+    """import deepspeed
+from deepspeed.runtime.zero.stage_1_and_2 import DeepSpeedZeroOptimizer as ZeROOptimizer
+from deepspeed.runtime.zero.stage3 import DeepSpeedZeroOptimizer_Stage3 as ZeROOptimizerStage3
+""",
+    """# NOTE(vla-patch): 同上，deepspeed 改可选；下面的 ZeRO 优化器只在训练时用
+try:
+    import deepspeed
+    from deepspeed.runtime.zero.stage_1_and_2 import (
+        DeepSpeedZeroOptimizer as ZeROOptimizer,
+    )
+    from deepspeed.runtime.zero.stage3 import (
+        DeepSpeedZeroOptimizer_Stage3 as ZeROOptimizerStage3,
+    )
+except ImportError:  # pragma: no cover
+    deepspeed = None
+    ZeROOptimizer = ZeROOptimizerStage3 = None
+""",
+    "base_runner.py 模块级 import deepspeed 及其 ZeRO 优化器；训练才用得到。",
+)
+
+patch(
+    "mmcv-deepspeed-opt-optimizer-hook",
+    "third_party/mmcv-1.7.2/mmcv/runner/hooks/optimizer.py",
+    """from torch.nn.utils import clip_grad
+import deepspeed
+""",
+    """from torch.nn.utils import clip_grad
+# NOTE(vla-patch): 同 deepspeed 可选
+try:
+    import deepspeed
+except ImportError:  # pragma: no cover
+    deepspeed = None
+""",
+    "hooks/optimizer.py 模块级 import deepspeed；训练才用得到。",
+)
+
 new_file(
     "daf-ext-stub",
     "Bench2Drive/projects/mmdet3d_plugin/ops/deformable_aggregation_ext.py",
@@ -354,8 +439,19 @@ new_file(
 
 
 # ---------------------------------------------------------------- 执行
+#: `--mmcv-dir` 指定的 mmcv 安装目录（含 mmcv 这个包的父目录）；None 表示用仓库内的源码。
+MMCV_DIR = None
+
+
+def resolve_path(repo, rel):
+    """把补丁里的相对路径解析成实际路径；mmcv 前缀可按 --mmcv-dir 重定向。"""
+    if MMCV_DIR and rel.startswith(MMCV_PREFIX):
+        return os.path.join(MMCV_DIR, rel[len(MMCV_PREFIX):])
+    return os.path.join(repo, rel)
+
+
 def apply_one(repo, p, revert=False):
-    path = os.path.join(repo, p["file"])
+    path = resolve_path(repo, p["file"])
     if not os.path.exists(path):
         return "MISSING", path
     with open(path, encoding="utf-8") as f:
@@ -379,7 +475,7 @@ def apply_one(repo, p, revert=False):
 
 
 def apply_new_file(repo, item, revert=False):
-    path = os.path.join(repo, item["file"])
+    path = resolve_path(repo, item["file"])
     if revert:
         if os.path.exists(path):
             os.remove(path)
@@ -398,7 +494,12 @@ def main():
     ap.add_argument("--repo", default=os.environ.get("VLA_REPO", "/opt/vla/unidrivevla"))
     ap.add_argument("--revert", action="store_true")
     ap.add_argument("--list", action="store_true")
+    ap.add_argument("--mmcv-dir", default=None,
+                    help="mmcv 装在别处时（如 pip 安装的 site-packages）指定其父目录")
     args = ap.parse_args()
+
+    global MMCV_DIR
+    MMCV_DIR = args.mmcv_dir
 
     if args.list:
         for p in PATCHES:
@@ -414,12 +515,20 @@ def main():
         status, path = apply_new_file(args.repo, item, args.revert)
         counts[status] = counts.get(status, 0) + 1
         flag = {"APPLIED": "+", "ALREADY": "=", "REVERTED": "-", "NOANCHOR": "?", "MISSING": "!"}[status]
-        print(f"  [{flag}] {item['name']:28s} {os.path.relpath(path, args.repo)}")
+        try:
+            shown = os.path.relpath(path, args.repo)
+        except ValueError:  # Windows 上跨盘符
+            shown = path
+        print(f"  [{flag}] {item['name']:28s} {shown}")
     for p in PATCHES:
         status, path = apply_one(args.repo, p, args.revert)
         counts[status] = counts.get(status, 0) + 1
         flag = {"APPLIED": "+", "ALREADY": "=", "REVERTED": "-", "NOANCHOR": "?", "MISSING": "!"}[status]
-        print(f"  [{flag}] {p['name']:28s} {os.path.relpath(path, args.repo)}")
+        try:
+            shown = os.path.relpath(path, args.repo)
+        except ValueError:  # Windows 上跨盘符
+            shown = path
+        print(f"  [{flag}] {p['name']:28s} {shown}")
 
     print()
     print("  ".join(f"{k}={v}" for k, v in sorted(counts.items())))
