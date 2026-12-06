@@ -117,7 +117,7 @@ class VlaLogWriter:
         self._next_ts = sim_ts + self._record_dt
         return True
 
-    def record(self, env: Any, sim_ts: float, ego_pose: Any) -> int:
+    def record(self, env: Any, sim_ts: float, ego_pose: Any, speed_mps: float = None) -> int:
         """把这个 tick 里"新出现且能凑齐六路"的帧落盘，返回写入帧数。
 
         用**容差组装**（默认 ±1 帧）：`sensor_tick > 0` 时六路相位不同步，严格同帧
@@ -159,7 +159,8 @@ class VlaLogWriter:
                         "z": float(ego_pose.z_m), "yaw": float(ego_pose.yaw_deg),
                         "roll": float(ego_pose.roll_deg), "pitch": float(ego_pose.pitch_deg),
                         # 速度是 B1 基线（匀速外推）的必需字段；没有它回放只能报错或从相邻帧推
-                        "speed_mps": float(self._speed_of(env))},
+                        "speed_mps": float(speed_mps if speed_mps is not None
+                                          else self._speed_of(env))},
                 "sync": {"status": "complete",
                          "tolerance": self._frame_tolerance,
                          "max_span_frames": res.max_span_frames,
@@ -174,14 +175,19 @@ class VlaLogWriter:
 
     @staticmethod
     def _speed_of(env: Any) -> float:
-        """从 env 取自车速度；取不到就 0（回放端还有从相邻帧推的兜底）。"""
-        try:
-            return float(env.ego_state().speed_mps)
-        except Exception:
+        """兜底取速度。**不要指望 env.ego_state()** —— CarlaEnv 没有这个方法，
+        实测它让整包数据的 speed_mps 全是 0（B0 与 B1 因此算出完全一样的结果）。
+        调用方应该直接把 ``TickResult.speed_mps`` 传进 ``record()``。
+        """
+        for attr in ("ego_state", "ego_pose"):
+            fn = getattr(env, attr, None)
+            if fn is None:
+                continue
             try:
-                return float(env.ego_pose().speed_mps)
+                return float(getattr(fn(), "speed_mps"))
             except Exception:
-                return 0.0
+                continue
+        return 0.0
 
     def _write_record(self, rec: Dict[str, Any]) -> None:
         self._frames_fp.write(json.dumps(rec, ensure_ascii=False) + "\n")
