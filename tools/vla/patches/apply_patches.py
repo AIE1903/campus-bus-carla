@@ -27,6 +27,13 @@ ROUTE_PARSERS = [
 # ---------------------------------------------------------------- 补丁定义
 PATCHES = []
 
+#: 需要**新建**的文件（不是替换既有文本）。同样幂等：已存在且内容一致就跳过。
+NEW_FILES = []
+
+
+def new_file(name, file, content, why):
+    NEW_FILES.append(dict(name=name, file=file, content=content, why=why))
+
 
 def patch(name, file, original, patched, why):
     """marker 用来判「是否已应用」：只看 patched 整体是否还在会被上下文变化骗到，
@@ -315,6 +322,37 @@ patch(
 )
 
 
+# ---------------------------------------------------------------- 免编译：两处空壳
+# 上游有两个「导入期就要编译产物」的地方，与用不用算子无关：
+#   1) mmcv.ops —— mmdet 的 core/bbox/samplers 会 `from mmcv.ops import nms_match`，
+#      mmcv.ops 在 import 期 load_ext('_ext', [...]) 并 assert 符号存在；
+#   2) projects/mmdet3d_plugin/ops —— ops/__init__.py 导入期就拉 deformable_aggregation_ext，
+#      而 models/ego/instance_bank.py 要 `from ...ops import feature_maps_format`。
+# 两个空壳都只做一件事：让导入通过，真被调用时抛错指名道姓。
+# 内容放在 patches/files/ 下单独存放，避免在 Python 源码里嵌长字符串（引号会被玩坏）。
+FILES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "files")
+
+
+def _stub(name):
+    with open(os.path.join(FILES_DIR, name), encoding="utf-8") as f:
+        return f.read()
+
+
+new_file(
+    "mmcv-ext-stub",
+    "third_party/mmcv-1.7.2/mmcv/_ext.py",
+    _stub("mmcv_ext_stub.py"),
+    "没有 CUDA 扩展时 mmcv.ops 无法 import（mmdet 会连带失败）；给个只报错的空壳。",
+)
+
+new_file(
+    "daf-ext-stub",
+    "Bench2Drive/projects/mmdet3d_plugin/ops/deformable_aggregation_ext.py",
+    _stub("daf_ext_stub.py"),
+    "ops 包导入期就要编译扩展；空壳保证 import 通过、真调用时报错。",
+)
+
+
 # ---------------------------------------------------------------- 执行
 def apply_one(repo, p, revert=False):
     path = os.path.join(repo, p["file"])
@@ -340,6 +378,21 @@ def apply_one(repo, p, revert=False):
     return "APPLIED", path
 
 
+def apply_new_file(repo, item, revert=False):
+    path = os.path.join(repo, item["file"])
+    if revert:
+        if os.path.exists(path):
+            os.remove(path)
+            return "REVERTED", path
+        return "ALREADY", path
+    if os.path.exists(path):
+        return "ALREADY", path
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(item["content"])
+    return "APPLIED", path
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", default=os.environ.get("VLA_REPO", "/opt/vla/unidrivevla"))
@@ -351,9 +404,17 @@ def main():
         for p in PATCHES:
             print(f"{p['name']:28s} {p['file']}")
             print(f"    {p['why']}")
+        for item in NEW_FILES:
+            print(f"{item['name']:28s} {item['file']}  [新建]")
+            print(f"    {item['why']}")
         return 0
 
     counts = {}
+    for item in NEW_FILES:
+        status, path = apply_new_file(args.repo, item, args.revert)
+        counts[status] = counts.get(status, 0) + 1
+        flag = {"APPLIED": "+", "ALREADY": "=", "REVERTED": "-", "NOANCHOR": "?", "MISSING": "!"}[status]
+        print(f"  [{flag}] {item['name']:28s} {os.path.relpath(path, args.repo)}")
     for p in PATCHES:
         status, path = apply_one(args.repo, p, args.revert)
         counts[status] = counts.get(status, 0) + 1

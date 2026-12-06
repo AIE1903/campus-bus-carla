@@ -1,4 +1,4 @@
-﻿# setup_env_windows.ps1 —— 在 Windows + NVIDIA 单卡上搭 UniDriveVLA 推理环境（免编译版）
+﻿﻿# setup_env_windows.ps1 —— 在 Windows + NVIDIA 单卡上搭 UniDriveVLA 推理环境（免编译版）
 #
 # 与 setup_env.sh（Linux）的区别：**不需要 nvcc / CUDA Toolkit / MSVC，不需要任何源码编译**。
 # 依据：2026-12-06 查上游源码 —— mmcv.ops 在推理路径零调用、mmdet3d 无 import、
@@ -89,11 +89,20 @@ Write-Host ("  repo " + $Repo)
 
 # ---------------------------------------------------------------- 4. 基础包
 # [未验] 在 Windows 上还没整体跑过；Linux 上这套清单是验过的（requirements_b2d.txt）
-Say "4/8 基础 Python 包（无需编译）"
-& uv pip install --python $PyExe --index-url $IndexUrl "setuptools==69.5.1" wheel
-& uv pip install --python $PyExe --index-url $IndexUrl "numpy<2" "einops==0.8.1" "opencv-python-headless==4.8.1.78"
-& uv pip install --python $PyExe --index-url $IndexUrl "transformers==4.57.1" "qwen-vl-utils==0.0.14" accelerate timm
-& uv pip install --python $PyExe --index-url $IndexUrl "mmdet==2.28.2"
+Say "4/8 Python 包（清单是 2026-12-06 在 Linux CPU + py3.10 + torch2.8 上逐个试出来的）"
+# torchvision 必须与 torch 同版本，否则 `import torchvision` 报
+# "operator torchvision::nms does not exist"。torch 2.8.0 ↔ torchvision 0.23.0。
+& $uv pip install --python $PyExe --index-url https://download.pytorch.org/whl/cpu --no-deps "torchvision==0.23.0"
+& $uv pip install --python $PyExe --index-url $IndexUrl "setuptools==69.5.1" wheel
+& $uv pip install --python $PyExe --index-url $IndexUrl "numpy<2" "einops==0.8.1" "opencv-python-headless==4.8.1.78" packaging pyyaml addict yapf pillow
+& $uv pip install --python $PyExe --index-url $IndexUrl "transformers==4.57.1" "peft==0.13.2" "qwen-vl-utils==0.0.14" accelerate timm
+& $uv pip install --python $PyExe --index-url $IndexUrl "mmdet==2.28.2"
+# mmcv.parallel 在 import 期硬拉 deepspeed；DS_BUILD_OPS=0 让它纯 Python 安装（不编算子）
+$env:DS_BUILD_OPS = "0"
+& $uv pip install --python $PyExe --index-url $IndexUrl "deepspeed==0.14.4"
+# 下面这堆是「导入 models 子包」时被逐个撞出来的：datasets 那条链虽然用不到，
+# 但 models/sparse_head.py 会 import datasets.evaluation，于是被连带拖进来。
+& $uv pip install --python $PyExe --index-url $IndexUrl IPython prettytable py-trees psutil xmlschema tabulate six dictor transforms3d networkx laspy motmetrics tensorboard scikit-learn pandas tqdm pyquaternion plyfile nuscenes-devkit shapely matplotlib scikit-image
 
 # ---------------------------------------------------------------- 5. mmcv（纯 Python）
 # [未验] 关键：MMCV_WITH_OPS 默认就是 0，装出来包名是 `mmcv` 而不是 `mmcv-full`，**不编 CUDA**。
@@ -120,6 +129,13 @@ Say "7/8 给上游打补丁（幂等，可 --revert）"
 $patcher = Join-Path $PSScriptRoot "patches\apply_patches.py"
 if (-not (Test-Path $patcher)) { throw "找不到补丁脚本：$patcher" }
 & $PyExe $patcher --repo $Repo
+
+# ---------------------------------------------------------------- 7.5 占位锚点
+# 建模型需要 data/kmeans/*.npy（正常从 checkpoint 导出，见 mk_anchors.py）。
+# 这里先写**形状正确、数值随机**的占位文件，只为让 build 通过；真实推理前必须换成
+# 从 checkpoint 导出的真锚点，否则轨迹先验是错的。
+Say "7.5/8 占位锚点（仅为让 build 通过，真实推理前必须替换）"
+& $PyExe (Join-Path $PSScriptRoot "mk_placeholder_anchors.py") --repo $Repo
 
 # ---------------------------------------------------------------- 8. 自检
 Say "8/8 快速自检（不需要权重）"
