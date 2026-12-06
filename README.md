@@ -117,6 +117,16 @@ python scripts/record_six_cam.py --frames 60 --out runs/six_cam_001 --command LA
 - 每帧六张 JPG + `meta.json`（仿真时间、位姿、车速、控制量、指令、内参、外参、标定版本）；
 - 有限缓冲（默认 8 帧）+ 单帧等待 + 总超时，失败也写 `run.log`。
 
+### 采集的两个硬坑（2026-12-07 实测）
+
+- **`sensor_tick=0.0` 会让多相机挂起**：六路每帧都渲染时，服务端在挂第 3 个相机处卡死；
+  实测 `sensor_tick=0.2`（5 Hz）后六路 618 帧/8 秒正常。录制脚本默认值已改为 `0.2`。
+- **窗口必须在前台**：CARLA 窗口被遮住时单路只投递 1–3 帧；`SetForegroundWindow` 后恢复。
+- 相机帧号在 `sensor_tick>0` 时落后于 `world.get_snapshot().frame`，录制按**六路共同帧号**落盘，
+  不再用 snapshot 帧号硬匹配。
+- 另提供 `scripts/record_six_cam_async.py`（异步模式、服务端自己 tick），以及
+  `scripts/replay_vla_trajectory.py`（把 VLA 轨迹用 PurePursuit 回放驱动校巴，带前视录像）。
+
 ### 导出与离线推理
 
 ```powershell
