@@ -417,7 +417,8 @@ class UniDriveVLAAdapter:
         self,
         planner: Optional[Planner] = None,
         *,
-        history_len: int = 4,
+        history_len: int = 1,  # 官方 agent 每路只取当前 tick 一帧（无时间维），
+                              # 送多帧会与模型输入形状不符；要改必须同时改模型侧
         interval_s: float = DEFAULT_INTERVAL_S,
         lateral_sign: float = 1.0,
         max_step_m: float = DEFAULT_MAX_STEP_M,
