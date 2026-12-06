@@ -30,6 +30,7 @@ from typing import Any, Dict
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from campus_vla.sim.camera_specs import bus_camera_specs, validate_specs  # noqa: E402
+from campus_vla.sim.mount import attach_six_cameras, detach_cameras  # noqa: E402
 
 DEFAULT_BLUEPRINT = "vehicle.lincoln.mkz_2020"
 
@@ -94,6 +95,7 @@ def main() -> int:
 
     vehicle = None
     cameras = []
+    camera_map = {}
     buffers: Dict[str, Dict[int, Any]] = {spec.camera_id: {} for spec in specs}
     stats = {"frames_written": 0, "frames_skipped": 0, "read_back_failed": 0,
              "missing": [], "log": log_lines}
