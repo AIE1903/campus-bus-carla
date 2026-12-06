@@ -194,6 +194,9 @@ def main() -> int:
     ap.add_argument("--out", default="runs")
     ap.add_argument("--town", default=None)
     ap.add_argument("--no-render", action="store_true")
+    ap.add_argument("--timeout-s", type=float, default=120.0,
+                    help="CARLA 客户端超时。六路相机一个 tick 远慢于单路，"
+                         "默认 20 s 会超时并把客户端拖进坏状态（实测直接访问违例崩溃）")
     args = ap.parse_args()
 
     try:
@@ -215,7 +218,8 @@ def main() -> int:
     run_id = args.run_id or time.strftime("vla_%Y%m%d_%H%M%S")
 
     env = CarlaEnv(town=town, render=not args.no_render,
-                   ego_blueprint=ego_cfg.get("blueprint"), bev_rig=True)
+                   ego_blueprint=ego_cfg.get("blueprint"), bev_rig=True,
+                   timeout_s=args.timeout_s)
     runtime = None
     writer = None
     try:
