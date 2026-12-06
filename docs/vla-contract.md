@@ -91,6 +91,25 @@ class OpenVLAAdapter:
 **上层（`agent/loop.py`、`recorder.py`、`metrics.py`）一行都不用改。**
 如果改到它们了，说明契约没定好，停下来先修契约。
 
+## 轨迹输出的模型怎么接
+
+上面的例子是**输出动作**的模型（7 维连续量／离散 token／三档语义）。端到端轨迹模型
+（如 UniDriveVLA）输出的是 `(N, 2)` 未来轨迹而不是动作，中间要垫一层：
+
+```text
+(N,2) 自车系轨迹 → EgoTrajectory(source = 模型自己的名字) → PurePursuitFollower → Action
+```
+
+两条硬要求：
+
+1. **轨迹的 `source` 必须写模型自己的**（如 `unidrivevla`），不许沿用 `route_trajectory`
+   默认值 —— 否则记录里分不清是模型预测还是几何规则生成的，模型成绩也就无法对比；
+2. **不要在适配器里另写一套控制律**。轨迹跟随统一走 `traj.PurePursuitFollower`，
+   否则同一个轨迹会有两种转向解，出了问题分不清是模型错还是跟随错。
+
+六路相机这类「`Observation` 装不下」的输入，目前从 `extra` 取（适配器侧权宜），
+参考实现与待定项见 [`vla-adapter.md`](vla-adapter.md)。
+
 ## 三个容易翻车的点
 
 1. **在 `__init__` 里加载模型。** 构造适配器是在 CARLA 已经起来之后调用的，
