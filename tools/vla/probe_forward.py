@@ -46,7 +46,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", default=os.environ.get("VLA_REPO", "/opt/vla/unidrivevla"))
     ap.add_argument("--vlm", default=os.environ.get("VLM_PRETRAINED_PATH", ""))
-    ap.add_argument("--ckpt", required=True)
+    ap.add_argument("--ckpt", default=None,
+                    help="checkpoint 路径；省略则跳过权重加载（随机权重，只测形状/延迟/显存）")
     ap.add_argument("--device", default="cpu", choices=["cpu", "cuda"])
     ap.add_argument("--height", type=int, default=544)
     ap.add_argument("--width", type=int, default=960)
@@ -56,7 +57,8 @@ def main():
     root = os.path.join(args.repo, "Bench2Drive")
     if not os.path.isdir(root):
         sys.exit("找不到 Bench2Drive：%s" % root)
-    if not os.path.exists(args.ckpt):
+    has_ckpt = bool(args.ckpt)
+    if has_ckpt and not os.path.exists(args.ckpt):
         sys.exit("找不到 ckpt：%s" % args.ckpt)
 
     os.environ["VLM_PRETRAINED_PATH"] = args.vlm
@@ -70,11 +72,15 @@ def main():
     from mmdet.models import build_detector
 
     print("== 1. 载入 checkpoint ==", flush=True)
-    t0 = time.time()
-    raw = torch.load(args.ckpt, map_location="cpu", mmap=True, weights_only=False)
-    print("   ckpt 载入 %.1f s，顶层键：%s" % (time.time() - t0, list(raw)[:6] if isinstance(raw, dict) else type(raw)), flush=True)
-    sd = unwrap_checkpoint(raw)
-    print("   state_dict 张量数：%d" % len(sd), flush=True)
+    sd = None
+    if has_ckpt:
+        t0 = time.time()
+        raw = torch.load(args.ckpt, map_location="cpu", mmap=True, weights_only=False)
+        print("   ckpt 载入 %.1f s，顶层键：%s" % (time.time() - t0, list(raw)[:6] if isinstance(raw, dict) else type(raw)), flush=True)
+        sd = unwrap_checkpoint(raw)
+        print("   state_dict 张量数：%d" % len(sd), flush=True)
+    else:
+        print("   [跳过] 未给 --ckpt：用随机权重，只测形状/延迟/显存（这两个量与权重数值无关）", flush=True)
 
     print("== 2. 建模型（config 已置 use_deformable_func=False）==", flush=True)
     # 只导 models 子包：顶层 __init__ 会 `from .datasets import *`，那条链要 IPython、
@@ -98,10 +104,14 @@ def main():
     print("   params = %.1f M" % n, flush=True)
 
     print("== 3. 加载权重 ==", flush=True)
-    incompatible = model.load_state_dict(sd, strict=False)
-    missing = list(incompatible.missing_keys)
-    unexpected = list(incompatible.unexpected_keys)
-    print("   missing=%d unexpected=%d" % (len(missing), len(unexpected)), flush=True)
+    if sd is None:
+        missing = unexpected = []
+        print("   [跳过] 随机权重", flush=True)
+    else:
+        incompatible = model.load_state_dict(sd, strict=False)
+        missing = list(incompatible.missing_keys)
+        unexpected = list(incompatible.unexpected_keys)
+        print("   missing=%d unexpected=%d" % (len(missing), len(unexpected)), flush=True)
     if missing[:5]:
         print("   缺的前几个：", missing[:5], flush=True)
     if unexpected[:5]:
@@ -130,7 +140,11 @@ def main():
         return_loss=False,
     )
 
-    result = {"params_M": round(n, 1), "missing": len(missing), "unexpected": len(unexpected),
+    result = {"params_M": round(n, 1),
+              # 跳过 ckpt 时这两项必须是 None，不能是 0 —— 0 会被读成"权重全载入"
+              "missing": (len(missing) if sd is not None else None),
+              "unexpected": (len(unexpected) if sd is not None else None),
+              "weights": ("checkpoint" if sd is not None else "random"),
               "device": dev, "img_wh": [W, H]}
 
     def run():
