@@ -63,6 +63,13 @@ def main() -> int:
     parser.add_argument("--spawn-index", type=int, default=0)
     parser.add_argument("--command", default="LANE_FOLLOW")
     parser.add_argument("--warmup", type=int, default=5, help="ticks to throw away before recording")
+    parser.add_argument("--target-speed", type=float, default=0.0,
+                        help="closed-loop speed target (m/s); overrides --throttle")
+    parser.add_argument("--throttle", type=float, default=0.0,
+                        help="constant throttle during recording (0 = parked)")
+    parser.add_argument("--steer", type=float, default=0.0, help="constant steer during recording")
+    parser.add_argument("--sensor-tick", type=float, default=0.2,
+                        help="camera period in sim seconds; 0.0 hangs 6-camera streaming")
     parser.add_argument("--wait-timeout", type=float, default=5.0,
                         help="seconds to wait for all six cameras of one frame")
     parser.add_argument("--buffer-frames", type=int, default=8,
@@ -97,6 +104,7 @@ def main() -> int:
     cameras = []
     camera_map = {}
     buffers: Dict[str, Dict[int, Any]] = {spec.camera_id: {} for spec in specs}
+    last_written = -1
     stats = {"frames_written": 0, "frames_skipped": 0, "read_back_failed": 0,
              "missing": [], "log": log_lines}
 
@@ -116,13 +124,16 @@ def main() -> int:
         if vehicle is None:
             raise RuntimeError("failed to spawn vehicle at spawn point %d" % args.spawn_index)
         log("vehicle spawned")
+        if args.throttle or args.steer:
+            log("constant control throttle=%.2f steer=%.2f" % (args.throttle, args.steer))
 
         def _on_image(camera_id: str, image: Any) -> None:
             buffers[camera_id][int(image.frame)] = image
 
         # 六路挂载统一走 campus_vla.sim.mount，避免和 verify_bev_rig.py 出现两套安装位。
         camera_map = attach_six_cameras(
-            world, vehicle, specs=specs, carla=carla, blueprints=blueprints, on_image=_on_image
+            world, vehicle, specs=specs, carla=carla, blueprints=blueprints,
+            on_image=_on_image, sensor_tick=args.sensor_tick
         )
         cameras = list(camera_map.values())
         log("six cameras spawned via campus_vla.sim.mount")
@@ -141,23 +152,32 @@ def main() -> int:
             if deadline is not None and time.monotonic() >= deadline:
                 break
 
+            if args.target_speed > 0:
+                v = vehicle.get_velocity()
+                speed = math.sqrt(v.x ** 2 + v.y ** 2 + v.z ** 2)
+                err = args.target_speed - speed
+                vehicle.apply_control(carla.VehicleControl(
+                    throttle=max(0.0, min(0.7, 0.8 * err)),
+                    brake=max(0.0, min(0.6, 0.5 * (-err - 0.5))),
+                    steer=float(args.steer)))
+            elif args.throttle or args.steer:
+                vehicle.apply_control(carla.VehicleControl(throttle=float(args.throttle), steer=float(args.steer)))
             world.tick()
-            frame = int(world.get_snapshot().frame)
-            tick_timeout = time.monotonic() + args.wait_timeout
-            while time.monotonic() < tick_timeout:
-                if all(frame in buffers[s.camera_id] for s in specs):
-                    break
-                time.sleep(0.01)
-
-            missing = [s.camera_id for s in specs if frame not in buffers[s.camera_id]]
-            prune()
-            if missing:
+            # sensor_tick 下相机帧号落后当前 snapshot，不能按 snapshot.frame 对齐；
+            # 取六路都有的最大帧号，保证六张图来自同一 CARLA 帧。
+            common = set(buffers[specs[0].camera_id])
+            for spec in specs[1:]:
+                common &= set(buffers[spec.camera_id])
+            if not common:
                 stats["frames_skipped"] += 1
-                stats["missing"].append({"frame": frame, "cameras": missing})
-                for s in specs:
-                    buffers[s.camera_id].pop(frame, None)
-                log("frame %d skipped, missing %s" % (frame, ",".join(missing)))
+                stats["missing"].append({"frame": int(world.get_snapshot().frame),
+                                         "cameras": [s.camera_id for s in specs]})
+                log("no common frame at tick %d" % int(world.get_snapshot().frame))
                 continue
+            frame = max(common)
+            if frame <= last_written:
+                continue
+            prune()
 
             snapshot = world.get_snapshot()
             transform = vehicle.get_transform()
@@ -203,6 +223,7 @@ def main() -> int:
             }
             (frame_dir / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
             stats["frames_written"] += 1
+            last_written = frame
             log("frame %d written (t=%.2fs)" % (frame, meta["sim_time_s"]))
         return 0
     except Exception as exc:  # keep the log even when CARLA stalls
