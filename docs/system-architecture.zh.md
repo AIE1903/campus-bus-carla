@@ -1,6 +1,7 @@
 # 系统结构详解（第 4 页底稿）
 
 > 目的：把「CARLA 仿真底座 → 三条决策路线 → 同一套指标」这条链讲清楚。
+> **状态：底稿。** 与代码不一致处，以仓库代码为准（本页刚修正了两处：mission 不是适配器、校巴蓝图用通配匹配）。
 > 所有结论都能在仓库里找到对应文件；文中的路径都相对于仓库根目录 `campus-bus-carla/`。
 
 ---
@@ -22,10 +23,10 @@
         └───────────────────────────────────────┬─────────────────────────────────────────┘
                                                 │ Observation（一帧输入）
                                                 ▼
-        ┌──────────────────────────── VLAAdapter（决策层，三选一）──────────────────────────┐
-        │  rule_yolo：YOLO → 测距 → 三档规则 → Action                                       │
-        │  mission  ：VLM 出计划 JSON → schema 校验 → 技能执行 → ControlOverride             │
+        ┌──────────────────────────── VLAAdapter（决策层，可替换）──────────────────────────┐
+        │  rule_yolo / rule_temporal：YOLO → 测距 → 规则 → Action                            │
         │  unidrivevla：六路历史 → 模型 → 6 点轨迹 → EgoTrajectory → PurePursuit → Action     │
+        │  注：mission 不是适配器；MissionRunner 用 ControlOverride 包住现有适配器             │
         └───────────────────────────────────────┬─────────────────────────────────────────┘
                                                 │ Action(throttle, brake, steer, intent, meta)
                                                 ▼
@@ -74,7 +75,7 @@ summary  = loop.run(duration_s=args.duration)   # 主循环
 | 加载地图 | `load_world(town)` 或 `get_world()` | 自定义地图靠服务端 `-game <umap>` 启动，`TOWN=None` |
 | 同步设置 | `_apply_settings`：`fixed_delta_seconds = 0.05` | **20 Hz**，两次跑能复现同一条轨迹 |
 | 出生 | `_resolve_spawn_point()` | 支持 `ego_spawn{"road_id","lane_id","s","height_m"}` 或 `ego_waypoint(road, lane, s)`，否则用 26 个出生点里的第一个 |
-| 自车 | `_spawn_ego()`，`_pick_vehicle()` | 优先 `vehicle.aie1903.campusbus`，找不到退 `european_hgv` |
+| 自车 | `_spawn_ego()`，`_pick_vehicle()` | 优先 `vehicle.*bus*`，找不到退 `european_hgv` / `fusorosa` |
 | 静置 | `_settle(ticks=20)` | 等悬挂落稳，否则「给油门不动」 |
 | 相机 | `_attach_camera()` | 单前视 640×360、FOV 110°、pitch −19°、车顶 |
 | 六路 | `_attach_bev_cameras()` / `multi_camera_frame()` | 六路 RGB，按 `camera_specs` 的 `bus-proposed-v2` |
