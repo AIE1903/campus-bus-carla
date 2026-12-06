@@ -161,10 +161,15 @@ class BevFusionEngine:
         batch: MultiCameraFrame,
         detections_by_camera: Mapping[str, Sequence[Detection]],
         detection_ms: Optional[Mapping[str, float]] = None,
+        detection_errors: Optional[Mapping[str, str]] = None,
     ) -> BevResult:
         unknown = set(detections_by_camera) - set(self._spec_by_id)
         if unknown:
             raise ValueError("检测结果包含未声明相机: %s" % sorted(unknown))
+        detection_errors = dict(detection_errors or {})
+        unknown_errors = set(detection_errors) - set(self._spec_by_id)
+        if unknown_errors:
+            raise ValueError("检测异常包含未声明相机: %s" % sorted(unknown_errors))
         detection_times = self._detection_times(detection_ms or {})
         sync_started = time.perf_counter()
         sync = synchronize_frames(
@@ -187,6 +192,9 @@ class BevFusionEngine:
         camera_results = []
         errors: Dict[str, str] = {}
         for frame in sync.frames:
+            if frame.camera_id in detection_errors:
+                errors[frame.camera_id] = detection_errors[frame.camera_id]
+                continue
             if frame.camera_id not in detections_by_camera:
                 errors[frame.camera_id] = "detections_not_run"
                 continue

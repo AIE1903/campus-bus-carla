@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "skills": [
+    {
+      "name": "go_forward",
+      "distance_m": 100.0
+    }
+  ]
+}

@@ -78,11 +78,15 @@ STOP_DISTANCE_M = 2.5
 #: 不加这条的话，测距公式会沿地面外推出一个偏大的值（实测 3.1 m），
 #: 车会以为还有距离，停不住。
 CLIPPED_TARGET_DISTANCE_M = 1.2
-
 #: 判定「底边被裁」时，框高至少要占画面高度的这个比例。
 #: 画面最下缘的误检小框底边也贴边，不加这个门槛的话，
 #: 开局一个假框就能让车在几十米外无故急停（实测踩过）。
 CLIPPED_MIN_BOX_HEIGHT_FRAC = 0.20
+#: 底边距画面下缘多少像素以内算「已经贴到画面外」。
+#: 实测 Town10 blocked：贴着障碍物时框底边是 357/360，离下缘 3 px，
+#: 原写死的 2 px 门限差 1 像素没触发裁切，测距停在 3.14 m > 2.5 m 停车阈值，
+#: 于是车顶着障碍物继续给油（真值间距 0.00 m 持续 8 s）。
+CLIPPED_BOTTOM_MARGIN_PX = 8.0
 
 #: 距离小于它才算「近距离丢失」（目标落进画面下缘盲区）。
 #: 只有近距离丢失才把距离拉到最近并锁死制动；远距离丢帧只是检测抖动。
@@ -116,6 +120,34 @@ NEAR_LOSS_RECHECK_S = 4.0
 
 #: 低速复查阶段允许的目标速度（m/s）。
 NEAR_RECHECK_SPEED_MPS = 1.0
+
+# ---------- 任务 Agent ----------
+# 以下是第一版任务层的暂定工程值，不是 D／仿真侧已经冻结的验收标准。
+# 真实 CARLA 联调后必须按车辆动力学和场景重新标定，并保留原始值。
+MISSION_MIN_DISTANCE_M = 1.0
+MISSION_MAX_DISTANCE_M = 200.0
+MISSION_CRUISE_SPEED_MPS = 5.0
+#: 接近目标时的爬行下限：和底层规则一样，避免目标速度掉到 0 后重卡推不动。
+MISSION_CREEP_SPEED_MPS = 1.0
+MISSION_DECEL_MPS2 = 1.5
+#: 判定「停稳」的速度阈值与需要保持的仿真时长。
+MISSION_STANDSTILL_MPS = 0.1
+MISSION_STANDSTILL_HOLD_S = 1.0
+#: 退出 BLOCKED 前要求障碍持续「不挡路」的仿真时长。
+#: 单帧丢失（检测晃动、Track 短暂删除）不应解除停车；实测 Town10 blocked 场景
+#: 在 0.1 s 内就 obstacle_cleared 并重新给油，导致真值间距被压到 0 m。
+MISSION_OBSTACLE_CLEAR_HOLD_S = 0.5
+MISSION_RULE_GAIN = 0.25
+MISSION_MAX_THROTTLE = 0.7
+MISSION_MAX_BRAKE = 0.6
+#: 单次任务规划（模型或文件）的墙钟超时。和底层推理超时是两回事。
+MISSION_PLAN_MAX_S = 30.0
+#: 超时后仅为迟到留痕提供的有界收尾窗口；不执行迟到计划，也不保证线程退出。
+MISSION_PLAN_LATE_GRACE_S = 1.0
+#: 计划所依据的观测，在计划被接受时允许的最大仿真年龄。
+MISSION_MAX_PLAN_OBSERVATION_AGE_S = 5.0
+#: 规划失败后仍保持 STOP 并记录的时间，用于留下「没有移动」的证据。
+MISSION_POST_FAILURE_HOLD_S = 1.5
 
 # ---------- 记录 ----------
 IMAGE_EVERY_N = 5           # 每 N 帧存一张 JPEG（1 = 全存）

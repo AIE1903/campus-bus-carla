@@ -116,6 +116,36 @@ def test_images_are_written_before_close_returns(tmp_path: Path) -> None:
     assert recorder.image_stats["dropped"] == 0
 
 
+def test_missions_jsonl_and_frame_mission_fields(tmp_path: Path) -> None:
+    action = Action(
+        brake=1.0,
+        intent="STOP",
+        meta={
+            "mission_id": "m1",
+            "plan_id": "m1-p1",
+            "mission_state": "STOPPING",
+            "mission_remaining_m": 0.0,
+            "mission_stop_reason": "goal_reached",
+        },
+    )
+    with Recorder(run_id="mission", out_root=tmp_path, image_every_n=1000) as recorder:
+        recorder.write(_result(), action, decision={"action_source": "inference"})
+        recorder.write_mission({"event": "summary", "mission_id": "m1"})
+        image_file = recorder.save_mission_image(
+            np.zeros((8, 8, 3), dtype=np.uint8), "m1_preplan"
+        )
+        recorder_dir = recorder.dir
+
+    frame = json.loads((recorder_dir / "frames.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    assert frame["mission_id"] == "m1"
+    assert frame["plan_id"] == "m1-p1"
+    assert frame["mission_state"] == "STOPPING"
+    assert frame["mission_stop_reason"] == "goal_reached"
+    mission = json.loads((recorder_dir / "missions.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    assert mission["event"] == "summary"
+    assert (recorder_dir / image_file).is_file()
+
+
 def test_slow_disk_drops_images_instead_of_blocking_the_control_loop(tmp_path: Path) -> None:
     """写盘跟不上时按队列上限丢图并计数，控制循环不被阻塞。"""
 

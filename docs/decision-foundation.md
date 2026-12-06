@@ -14,6 +14,20 @@
 
 `Observation / Action / VLAAdapter` 的公共形状不变。现有适配器仍实现 `name / reset / act`；`rule_yolo` 默认控制公式和阈值不变，只修复 `reset()` 未清除危险距离与丢失次数的问题。
 
+任务层增量（可选、默认关闭）：
+
+- `Observation.extra["route_progress_m"]`：仿真定位反馈，不是障碍物真值；
+- `AgentLoop(initial_action=...)`：首帧前显式动作；
+- `AgentLoop(control_override=...)`：每个控制帧和采用异步结果前调用，返回
+  `ControlOverride(action, action_source, reason, discard_inference)` 时强制覆盖旧动作；
+  `discard_inference=True` 用于暂停/中止，已完成但尚未采用的旧结果同样失效，恢复后必须等待新观测；
+  `False` 用于仍需反馈推进的 READY/BLOCKED/STOPPING，反馈可保留但动作仍被覆盖，
+  `action_will_apply=false`，不计入实际采用的 `vla_calls`；
+- `Recorder.write_mission() / save_mission_image()` 与 `missions.jsonl` 增量，见 §3。
+
+`replay_decisions.py` 仍只重建注册表里的适配器；`mission_agent` run 的任务计划、来源观测和
+状态反馈重放尚未实现，不能宣称“决策重放全部复用”。
+
 ## 2. 共享测量语义
 
 `DetectionMeasurement` 的主要字段：
@@ -44,6 +58,8 @@ runs/<run_id>/
   events.jsonl
   images/                 # 旧抽样展示图，仍为 JPEG
   inference_images/       # 可选：每次实际推理输入，无损 PNG
+  mission_images/         # 可选：任务计划所依据的当前图（VLM/Qwen）
+  missions.jsonl          # 可选：任务计划、校验、状态迁移与总结（懒创建）
   summary.json
 ```
 
@@ -53,7 +69,8 @@ runs/<run_id>/
 
 - `inference_id / observation_id / observation_timestamp`：实际动作的来源；
 - `observation_age_ms`：下达该动作时的来源观测年龄；
-- `action_source`：`initial / inference / watchdog / adapter_error / stale_observation`；
+- `action_source`：`initial / inference / watchdog / adapter_error / stale_observation / mission_supervisor`；
+  `mission_supervisor` 是任务层暂停/中止/非执行状态的强制制动，不是感知结果；
 - `watchdog_reason`：超时、异常或过期原因；
 - `selected_track_id / selection_source / near_jump_rejected / time_rewound`：逐帧 Track 选择来源；
 - `selected_track_confirmed`（当前连续命中是否达标）与 `selected_track_established`
@@ -62,7 +79,11 @@ runs/<run_id>/
 - `near_recheck / near_recheck_track_id / near_loss_guard / near_loss_guard_track_ids /
   stop_suppressed_unconfirmed / history_length`；
 - `tracks`：**逐帧 Track 时间线摘要**（ID、类别、是否本帧观测、确认状态、滤波距离／横向、
-  距上次观测、命中／丢失）。完整历史与逐条测量仍只在 `inferences.jsonl`，不重复进逐帧流。
+  距上次观测、命中／丢失）。完整历史与逐条测量仍只在 `inferences.jsonl`，不重复进逐帧流；
+- `mission_id / plan_id / plan_revision / mission_state / mission_progress_m /
+  mission_remaining_m / mission_target_m / mission_stop_reason / mission_action_intent /
+  obstacle_action_intent / composition / unsupported_steer`：任务层增量；旧 run 没有这些键时为
+  `None`，任务重放尚未支持。
 
 `action_source` 缺失时按普通感知帧处理，旧日志因此保持可读。
 
@@ -83,21 +104,23 @@ runs/<run_id>/
 
 | 事件 | 含义 |
 | --- | --- |
-| `completed` | 新鲜且合法，动作允许进入后续控制 |
+| `completed` | 新鲜且合法；未被控制覆盖时 `action_will_apply=true`，覆盖期间仅保留反馈并为 `false` |
 | `error` | 适配器异常、返回类型错误或动作含 NaN／无穷；采用安全 STOP |
 | `discarded_stale` | 来源观测过旧，动作被丢弃 |
 | `discarded_late` | 已超时推理的迟到结果，只记录、不执行 |
+| `discarded_supervisor` | 暂停/中止/非执行状态下返回的旧结果，只记录、不执行 |
 
 `submitted` 保存观测时刻、速度、指令、完整 `extra` 和可选输入图像引用。结果记录保存原始动作、校验后动作及完整 `Action.meta`、异常、推理耗时、往返耗时、观测年龄和 `action_will_apply`。
 
 ### `events.jsonl`
 
 记录 `inference_timeout`、`stale_action_expired`、`late_inference_discarded` 和
-`run_finished_with_inference`。所有记录带 `run_id`；推理和事件带墙钟，用于故障分析，
+`run_finished_with_inference`。任务 run 另记 `inference_overridden`、
+`supervisor_inference_discarded` 和 `control_override_error`。所有记录带 `run_id`；推理和事件带墙钟，用于故障分析，
 观测对齐仍使用仿真时刻。沿用动作每次从 `inference` 转为过期 STOP 时记一次
 `stale_action_expired`，运行摘要另记 `stale_action_expiries`。
 
-`meta.json` 增加 `decision_schema_version=1`、适配器类／配置、代码 commit／dirty、Python 版本、超时与观测有效期配置。适配器配置取自 `describe()`，必须覆盖所有会改变决策的构造参数；缺参数时重放无法判断是否同配置。`code_dirty=true` 时，commit 不能单独作为完整复现依据。
+`meta.json` 增加 `decision_schema_version=1`、适配器类／配置、代码 commit／dirty、Python 版本、超时与观测有效期配置。适配器配置取自 `describe()`，必须覆盖所有会改变决策的构造参数；缺参数时重放无法判断是否同配置。`code_dirty=true` 时，commit 不能单独作为完整复现依据。任务 run 另写 `mission_config`（规则、停稳阈值/保持时长、距离上下界、计划观测有效期、规划超时与迟到收尾窗口），并在 `missions.jsonl` 记录计划原文、校验后计划、状态迁移、迟到结果与 worker 生命周期。
 
 ## 4. watchdog 语义
 
@@ -142,6 +165,9 @@ runs/<run_id>/
 protection_ms / protection_action_sources`、`observation_age_ms_mean|max`、
 `hazard_stop_episode_count`、`unconfirmed_stop_frames`（单帧闪现授权的满刹帧数）。
 `stop_episode_count` 仍是原始停车段数，不随口径变化。
+
+`mission_supervisor` 是任务层的暂停/中止强制制动，**不属于** `protection_*`；任务 run 单独
+统计 `supervisor_frames / supervisor_discards`，避免把任务安全回退混成模型延迟保护。
 
 **这是工程默认值，最终口径需 D 确认**：剔除、单列还是加权，属于评估定义而非实现细节。
 

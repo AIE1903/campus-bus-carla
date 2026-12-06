@@ -15,12 +15,14 @@ from .geometry import (
     project_vehicle_ground_point,
     vehicle_to_camera_ground,
 )
+from .runtime import BevRuntime, evaluate_bev_result, truth_from_actors
 from .sync import SyncResult, synchronize_frames
 
 __all__ = [
     "BevFusionEngine",
     "BevObject",
     "BevResult",
+    "BevRuntime",
     "CAMERA_LAYOUT",
     "CameraFrame",
     "CameraSpec",
@@ -30,7 +32,9 @@ __all__ = [
     "MultiCameraFrame",
     "SyncResult",
     "camera_ground_to_vehicle",
+    "evaluate_bev_result",
     "project_vehicle_ground_point",
     "synchronize_frames",
+    "truth_from_actors",
     "vehicle_to_camera_ground",
 ]

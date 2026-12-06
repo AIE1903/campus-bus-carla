@@ -1,0 +1,25 @@
+{
+  "library_version": "synthetic-routes-v1",
+  "routes": [
+    {
+      "route_id": "synthetic_straight_100",
+      "version": "2026-12-04-v1",
+      "coordinate_frame": "carla_world",
+      "source": "synthetic offline example; not a surveyed CARLA route",
+      "notes": "Only for schema and FakeEnv examples. Do not use as a campus route.",
+      "points": [
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [20.0, 0.0],
+        [30.0, 0.0],
+        [40.0, 0.0],
+        [50.0, 0.0],
+        [60.0, 0.0],
+        [70.0, 0.0],
+        [80.0, 0.0],
+        [90.0, 0.0],
+        [100.0, 0.0]
+      ]
+    }
+  ]
+}

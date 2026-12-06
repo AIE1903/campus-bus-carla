@@ -24,6 +24,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .config import BRAKE_DISTANCE_M
@@ -140,6 +141,79 @@ def _first_distance(dists: Sequence[Optional[float]], begin: int, end: int) -> O
         if dists[i] is not None:
             return dists[i]
     return None
+
+
+def compute_route_metrics(records: Iterable[Record]) -> Optional[Dict[str, Any]]:
+    recs = list(records)
+    if not any(rec.get("route_state") is not None for rec in recs):
+        return None
+
+    def numeric(key: str) -> List[float]:
+        values = []
+        for rec in recs:
+            value = rec.get(key)
+            if value is None:
+                continue
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(number):
+                values.append(number)
+        return values
+
+    lateral = numeric("lateral_m")
+    absolute = sorted(abs(value) for value in lateral)
+    arrivals = {}
+    final_route_error = None
+    leg_ids = set()
+    for rec in recs:
+        leg = rec.get("route_leg_index")
+        if leg is not None:
+            leg_ids.add(int(leg))
+        station_id = rec.get("skill_station_id")
+        if station_id and rec.get("route_state") in ("dwelling", "done"):
+            key = (leg, str(station_id))
+            if key not in arrivals:
+                arrivals[key] = {
+                    "leg_index": leg,
+                    "station_id": str(station_id),
+                    "timestamp": rec.get("frame_timestamp"),
+                    "goal_distance_m": rec.get("goal_distance_m"),
+                    "station_remaining_m": rec.get("station_remaining_m"),
+                }
+        if (
+            rec.get("route_state") == "done"
+            and str(rec.get("route_target") or "").startswith("route:")
+        ):
+            final_route_error = rec.get("goal_distance_m")
+
+    station_errors = [
+        float(item["goal_distance_m"])
+        for item in arrivals.values()
+        if item.get("goal_distance_m") is not None
+    ]
+    return {
+        "route_lateral_rms_m": _round(
+            math.sqrt(sum(value * value for value in lateral) / len(lateral)), 3
+        ) if lateral else None,
+        "route_lateral_p95_abs_m": _round(
+            absolute[max(0, math.ceil(0.95 * len(absolute)) - 1)], 3
+        ) if absolute else None,
+        "route_lateral_max_abs_m": _round(max(absolute), 3) if absolute else None,
+        "route_lateral_samples": len(lateral),
+        "route_station_arrival_count": len(arrivals),
+        "route_station_arrivals": list(arrivals.values()),
+        "route_station_error_max_m": _round(max(station_errors), 3) if station_errors else None,
+        "route_final_goal_error_m": _round(final_route_error, 3),
+        "route_dwell_frames": sum(rec.get("route_state") == "dwelling" for rec in recs),
+        "route_leg_count": len(leg_ids),
+        "route_mission_succeeded": recs[-1].get("mission_state") == "SUCCEEDED",
+        "route_follower_versions": sorted({
+            str(rec["follower_config_version"])
+            for rec in recs if rec.get("follower_config_version") is not None
+        }),
+    }
 
 
 # ---------------------------------------------------------------- 主函数
@@ -382,6 +456,7 @@ def compute_metrics(
         "completion_reason": completion_reason,
         "progress_m": _round(progress_m, 1),
         "route_length_m": route_length_m,
+        "route": compute_route_metrics(recs),
         # ---- 诊断 ----
         "brake_onset_distance_m": _round(dists[brake_idx]) if brake_idx is not None else None,
         "hazard_onset_distance_m": _round(dists[onset_idx]) if onset_idx is not None else None,

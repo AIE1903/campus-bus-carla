@@ -4,6 +4,8 @@
 
 运行期推理记录、超时保护和离线决策重放的加法提案见
 [`decision-foundation.md`](decision-foundation.md)；该 Draft 不改变本页的适配器契约。
+VLM 任务层（[`mission-agent.md`](mission-agent.md)）把现有障碍适配器包进 `MissionAdapter`，
+对外仍是本页的 `VLAAdapter`，因此换模型仍只改适配器，不需要在控制循环里加任务分支。
 
 结论先说：能不能换模型，不取决于模型，取决于你有没有先把边界定死。
 本仓库用 `campus_vla/vla/base.py` 里的三个类型把边界固定住。

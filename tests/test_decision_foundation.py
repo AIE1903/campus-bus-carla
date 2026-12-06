@@ -16,6 +16,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from campus_vla.agent.faults import BlockOnceAdapter
 from campus_vla.agent.loop import AgentLoop
 from campus_vla.vla.base import Action
 
@@ -283,3 +284,153 @@ def test_nan_action_becomes_safe_stop() -> None:
     assert all(math.isfinite(action.throttle) for action in env.applied)
     assert any(action.brake == 1.0 for action in env.applied)
     assert any(record["event"] == "error" for record in recorder.inferences)
+
+
+def test_block_once_fault_is_explicit_bounded_and_resettable(monkeypatch) -> None:
+    sleeps = []
+    monkeypatch.setattr("campus_vla.agent.faults.time.sleep", sleeps.append)
+    base = ImmediateAdapter(throttle=0.4)
+    adapter = BlockOnceAdapter(base, block_s=0.2, after_calls=2, block_calls=1)
+
+    adapter.reset("test")
+    for _ in range(4):
+        adapter.act(None)
+    assert sleeps == [0.2]
+    assert adapter.describe()["fault_injection"] == "block_once"
+    assert adapter.describe()["base"]["class"] == "ImmediateAdapter"
+
+    adapter.reset("next run")
+    adapter.act(None)
+    adapter.act(None)
+    adapter.act(None)
+    assert sleeps == [0.2, 0.2]
+
+
+from scripts.run_validation_matrix import build_cases, temporal_pairs, validate_summary
+
+
+def test_validation_matrix_builds_paired_runs_and_checks_watchdog_evidence():
+    args = SimpleNamespace(
+        suite="agent",
+        duration=120.0,
+        town=None,
+        seed=None,
+        seeds="11,22,33",
+        record_inference_images=False,
+        fault_block_s=0.3,
+        model="fake",
+        model_revision=None,
+        scenario="mission_undergarden",
+        mission_file=None,
+        routes=None,
+        stations=None,
+        require_verified_stations=False,
+    )
+    assert len(build_cases(args, "batch")) == 2
+
+    args.suite = "temporal"
+    temporal = build_cases(args, "batch")
+    assert len(temporal) == 18
+    signatures = {
+        (case["args"][case["args"].index("--scenario") + 1],
+         case["args"][case["args"].index("--adapter") + 1],
+         case["args"][case["args"].index("--seed") + 1])
+        for case in temporal
+    }
+    assert len(signatures) == 18
+
+    args.suite = "watchdog"
+    case = build_cases(args, "batch")[0]
+    assert validate_summary(case, {
+        "mission": {"mission_succeeded": True},
+        "inference_timeouts": 1,
+        "late_results_discarded": 1,
+        "watchdog_frames": 5,
+    }) == []
+    assert validate_summary(case, {"mission": {"mission_succeeded": True}})
+
+
+
+def test_validation_matrix_covers_all_mission_cases_and_rejects_false_success():
+    args = SimpleNamespace(
+        suite="agent-full",
+        duration=120.0,
+        town="Town10HD_Opt",
+        seed=None,
+        seeds="11,22,33",
+        record_inference_images=True,
+        fault_block_s=0.3,
+        model="fake-qwen",
+        model_revision=None,
+        scenario="mission_undergarden",
+        mission_file=None,
+        routes=None,
+        stations=None,
+        require_verified_stations=False,
+    )
+    cases = build_cases(args, "batch")
+    by_id = {case["id"]: case for case in cases}
+    assert list(by_id) == [
+        "m01_json_100",
+        "m02_qwen_100",
+        "m03_blocked_40",
+        "m04_qwen_clear",
+        "m04_qwen_blocked",
+        "m05_qwen_plan_timeout",
+        "m06_pause_resume",
+        "m07_obstacle_off_lane",
+        "m08_pedestrian_crossing",
+    ]
+    assert by_id["m04_qwen_clear"]["pair_id"] == by_id["m04_qwen_blocked"]["pair_id"]
+    assert "--max-plan-s" in by_id["m05_qwen_plan_timeout"]["args"]
+    assert "mission_succeeded" not in by_id["m08_pedestrian_crossing"]["expect"]
+
+    clear = by_id["m04_qwen_clear"]
+    go_plan = clear["expect"]["plan"]
+    valid_clear = {
+        "mission": {
+            "mission_succeeded": True,
+            "validated_plan": {"plan": go_plan},
+            "stop_reason": "goal_reached",
+            "collision": False,
+        }
+    }
+    assert validate_summary(clear, valid_clear) == []
+    wrong_stop = {
+        "mission": {
+            "mission_succeeded": True,
+            "validated_plan": {"plan": {"version": 1, "skills": [{"name": "stop"}]}},
+            "stop_reason": "task_requested_stop",
+            "collision": False,
+        }
+    }
+    failures = validate_summary(clear, wrong_stop)
+    assert any(item.startswith("validated_plan=") for item in failures)
+    assert any(item.startswith("stop_reason=") for item in failures)
+
+    blocked = by_id["m03_blocked_40"]
+    assert validate_summary(blocked, {
+        "mission": {
+            "mission_succeeded": False,
+            "final_state": "BLOCKED",
+            "validated_plan": {"plan": go_plan},
+            "collision": False,
+        }
+    }) == []
+
+    timeout = by_id["m05_qwen_plan_timeout"]
+    valid_timeout = {
+        "mission": {
+            "mission_succeeded": False,
+            "final_state": "FAILED",
+            "plan_error": "plan_timeout",
+            "final_progress_m": 0.0,
+            "collision": False,
+        }
+    }
+    assert validate_summary(timeout, valid_timeout) == []
+    valid_timeout["mission"]["final_progress_m"] = 0.01
+    assert any(
+        item.startswith("final_progress_m=")
+        for item in validate_summary(timeout, valid_timeout)
+    )

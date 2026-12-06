@@ -23,6 +23,25 @@ class _InferenceHandle:
     submitted_at_wall: float
     submitted_monotonic: float
     timed_out: bool = False
+    overridden: bool = False
+    override_source: str = "control_override"
+    override_reason: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ControlOverride:
+    """控制环外部注入的强制动作。
+
+    任务层用它保证暂停/中止期间不会沿用旧巡航；AgentLoop 只认识这个通用
+    类型，不反向依赖 ``campus_vla.mission``。
+    """
+
+    action: Action
+    action_source: str = "control_override"
+    reason: Optional[str] = None
+    #: 是否让在飞推理失效。READY/BLOCKED/STOPPING 仍需推理结果推进任务状态；
+    #: PAUSED/ABORTED/FAILED 等才丢弃旧结果。
+    discard_inference: bool = True
 
 
 class AgentLoop:
@@ -37,6 +56,8 @@ class AgentLoop:
         max_inference_s: float = 5.0,
         max_observation_age_s: float = 1.0,
         on_tick: Optional[Callable[[float], None]] = None,
+        initial_action: Optional[Action] = None,
+        control_override: Optional[Callable[[], Optional[ControlOverride]]] = None,
     ) -> None:
         if max_inference_s <= 0.0 or max_observation_age_s <= 0.0:
             raise ValueError("推理超时和观测有效期必须为正数")
@@ -47,6 +68,11 @@ class AgentLoop:
         self.max_inference_s = float(max_inference_s)
         self.max_observation_age_s = float(max_observation_age_s)
         self.on_tick = on_tick
+        #: 第一次 tick 前显式施加的动作。任务层用它保证「合法计划出来前停车」；
+        #: 默认 None 保持旧行为（空 Action），不改变现有场景。
+        self.initial_action = initial_action
+        #: 每个控制帧和采用异步结果前调用；返回非空时强制覆盖旧动作。
+        self.control_override = control_override
         self._inference_seq = 0
 
     def _safe_act(self, obs: Observation) -> InferenceResult:
@@ -56,19 +82,72 @@ class AgentLoop:
     def _stop() -> Action:
         return Action(brake=1.0, intent="STOP")
 
+    def _check_override(self) -> Optional[ControlOverride]:
+        """调用外部 override；异常/返回类型错误时安全降级为 STOP。"""
+        if self.control_override is None:
+            return None
+        try:
+            override = self.control_override()
+        except Exception as exc:  # noqa: BLE001 - 安全层不能因回调异常失效
+            self._record_event(
+                "control_override_error",
+                timestamp=self.env.world_time,
+                error=f"{type(exc).__name__}: {exc}",
+            )
+            return ControlOverride(
+                self._stop(),
+                action_source="control_override",
+                reason="control_override_error",
+            )
+        if override is None:
+            return None
+        if not isinstance(override, ControlOverride) or not isinstance(override.action, Action):
+            self._record_event(
+                "control_override_error",
+                timestamp=self.env.world_time,
+                error="override 必须返回 ControlOverride 或 None",
+            )
+            return ControlOverride(
+                self._stop(),
+                action_source="control_override",
+                reason="control_override_invalid",
+            )
+        return override
+
+    @staticmethod
+    def _override_context(
+        handle: Optional[_InferenceHandle],
+        override: ControlOverride,
+    ) -> dict:
+        return {
+            "inference_id": handle.inference_id if handle is not None else None,
+            "observation_id": handle.observation_id if handle is not None else None,
+            "observation_timestamp": (
+                handle.observation.timestamp if handle is not None else None
+            ),
+            "action_source": override.action_source or "control_override",
+            "watchdog_reason": override.reason,
+        }
+
     def _observation(self, result: Any, observation_id: str) -> Observation:
+        extra = {
+            "observation_id": observation_id,
+            "truth_distance_m": result.truth_distance_m,
+            "truth_in_corridor": result.truth_in_corridor,
+            # 任务层的仿真定位反馈；直道前向投影，不是障碍物真值。
+            "route_progress_m": result.progress_m,
+            "camera_height_m": self.env.camera_height_m,
+            "camera_pitch_deg": self.env.camera_pitch_deg,
+        }
+        ego_state = getattr(result, "ego_state", None)
+        if ego_state is not None:
+            extra["ego_state"] = ego_state
         return Observation(
             timestamp=result.timestamp,
             frame=result.frame,
             speed_mps=result.speed_mps,
             instruction=self.instruction,
-            extra={
-                "observation_id": observation_id,
-                "truth_distance_m": result.truth_distance_m,
-                "truth_in_corridor": result.truth_in_corridor,
-                "camera_height_m": self.env.camera_height_m,
-                "camera_pitch_deg": self.env.camera_pitch_deg,
-            },
+            extra=extra,
         )
 
     def _record_event(self, event_type: str, **fields: Any) -> None:
@@ -152,7 +231,7 @@ class AgentLoop:
         self._inference_seq = 0
 
         start = self.env.world_time
-        action = Action()
+        action = self.initial_action if self.initial_action is not None else Action()
         action_context = {
             "inference_id": None,
             "observation_id": None,
@@ -164,12 +243,28 @@ class AgentLoop:
         frames = collisions = vla_calls = held = 0
         submitted = completed = timeouts = stale = late = errors = watchdog_frames = 0
         stale_action_expiries = 0
+        supervisor_frames = supervisor_discards = 0
 
         pool = ThreadPoolExecutor(max_workers=1)
         future: Optional[Future] = None
         handle: Optional[_InferenceHandle] = None
         try:
             while self.env.world_time - start < duration_s:
+                override = self._check_override()
+                if (override is not None and future is not None and handle is not None
+                        and not handle.overridden and override.discard_inference):
+                    handle.overridden = True
+                    handle.override_source = override.action_source
+                    handle.override_reason = override.reason
+                    self._record_event(
+                        "inference_overridden",
+                        timestamp=self.env.world_time,
+                        inference_id=handle.inference_id,
+                        observation_id=handle.observation_id,
+                        action_source=override.action_source,
+                        reason=override.reason,
+                    )
+                # 时限按「实际完成时刻」裁决：tick 之间刚好返回的结果也算迟到（#2 的 85284c9）。
                 if future is not None and handle is not None:
                     checked_at = time.monotonic()
                     if future.done():
@@ -202,6 +297,11 @@ class AgentLoop:
                             max_observation_age_s=self.max_observation_age_s,
                         )
 
+                if override is not None:
+                    # 暂停/中止/无合法计划时，旧动作和旧推理都不能继续授权行驶。
+                    action = override.action
+                    action_context = self._override_context(handle, override)
+
                 applied = action
                 applied_context = dict(action_context)
                 if applied_context.get("observation_timestamp") is not None:
@@ -211,6 +311,8 @@ class AgentLoop:
                     )
                 if applied_context["action_source"] == "watchdog":
                     watchdog_frames += 1
+                if applied_context["action_source"] == "mission_supervisor":
+                    supervisor_frames += 1
 
                 result = self.env.tick(applied)
                 frames += 1
@@ -227,9 +329,50 @@ class AgentLoop:
                     observation_age_s = max(
                         0.0, result.timestamp - handle.observation.timestamp
                     )
-                    # 推理可能在本次 tick 中跨过时限并返回，按实际完成时刻裁决。
-                    if (handle.timed_out
-                            or outcome.ended_monotonic - handle.submitted_monotonic > self.max_inference_s):
+                    current_override = self._check_override()
+                    if handle.overridden or (
+                        current_override is not None
+                        and current_override.discard_inference
+                    ):
+                        # 采用异步结果前再检查一次：暂停/中止后旧结果只记录、不执行。
+                        supervisor_discards += 1
+                        if current_override is not None:
+                            reason_source = current_override.action_source
+                            reason = current_override.reason
+                            action = current_override.action
+                            action_context = self._override_context(handle, current_override)
+                        else:
+                            reason_source = handle.override_source or "mission_supervisor"
+                            reason = "supervisor_result_discarded"
+                            action = self._stop()
+                            action_context = {
+                                "inference_id": handle.inference_id,
+                                "observation_id": handle.observation_id,
+                                "observation_timestamp": handle.observation.timestamp,
+                                "action_source": reason_source,
+                                "watchdog_reason": reason,
+                            }
+                        self._record_inference_result(
+                            handle,
+                            outcome,
+                            "discarded_supervisor",
+                            observation_age_s,
+                            False,
+                        )
+                        self._record_event(
+                            "supervisor_inference_discarded",
+                            timestamp=result.timestamp,
+                            inference_id=handle.inference_id,
+                            observation_id=handle.observation_id,
+                            action_source=reason_source,
+                            reason=reason,
+                        )
+                    elif (handle.timed_out
+                            or outcome.ended_monotonic - handle.submitted_monotonic
+                            > self.max_inference_s):
+                        # 推理可能在本次 tick 中跨过时限并返回，按实际完成时刻裁决。
+                        # 与 supervisor 判别重叠时以 supervisor 为先（都丢弃，安全等价），
+                        # 因此这类结果记 discarded_supervisor、不计入 late_results_discarded。
                         timeouts += int(not handle.timed_out)
                         action, action_context = self._timeout_action(handle)
                         late += 1
@@ -252,7 +395,8 @@ class AgentLoop:
                             "watchdog_reason": "adapter_error",
                         }
                         self._record_inference_result(
-                            handle, outcome, "error", observation_age_s, True
+                            handle, outcome, "error", observation_age_s,
+                            current_override is None,
                         )
                     elif observation_age_s > self.max_observation_age_s:
                         stale += 1
@@ -269,7 +413,8 @@ class AgentLoop:
                         )
                     else:
                         action = outcome.action
-                        vla_calls += 1
+                        if current_override is None:
+                            vla_calls += 1
                         action_context = {
                             "inference_id": handle.inference_id,
                             "observation_id": handle.observation_id,
@@ -278,17 +423,25 @@ class AgentLoop:
                             "watchdog_reason": None,
                         }
                         self._record_inference_result(
-                            handle, outcome, "completed", observation_age_s, True
+                            handle, outcome, "completed", observation_age_s,
+                            current_override is None,
                         )
+                    if current_override is not None:
+                        action = current_override.action
+                        action_context = self._override_context(handle, current_override)
                     future = None
                     handle = None
                 elif future is not None:
                     held += 1
 
                 if future is None:
-                    next_future, next_handle = self._submit(pool, result)
-                    future, handle = next_future, next_handle
-                    submitted += 1
+                    submit_override = override
+                    if submit_override is None:
+                        submit_override = self._check_override()
+                    if submit_override is None or not submit_override.discard_inference:
+                        next_future, next_handle = self._submit(pool, result)
+                        future, handle = next_future, next_handle
+                        submitted += 1
 
                 if stop_when is not None and stop_when():
                     break
@@ -319,5 +472,7 @@ class AgentLoop:
             "late_results_discarded": late,
             "adapter_errors": errors,
             "watchdog_frames": watchdog_frames,
+            "supervisor_frames": supervisor_frames,
+            "supervisor_discards": supervisor_discards,
             "progress_m": round(self.env.progress_m, 1),
         }

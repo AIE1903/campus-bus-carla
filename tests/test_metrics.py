@@ -10,7 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from campus_vla.metrics import check_expectations, compute_metrics
+from campus_vla.metrics import check_expectations, compute_metrics, compute_route_metrics
 
 #: 一条完整的「巡航 → 减速 → 停车」序列，每帧 0.1 s
 #: (时刻, 状态, 真值距离)
@@ -284,3 +284,39 @@ def test_task_completion_stopped_short():
     m = compute_metrics(records, route_length_m=120.0)
     assert m["completed"] is False
     assert m["completion_reason"] == "stopped"
+
+
+def test_route_metrics_use_actual_lateral_goal_and_dwell_fields():
+    records = [
+        {
+            "frame_timestamp": index * 0.1,
+            "route_state": state,
+            "mission_state": "SUCCEEDED" if index == 4 else "EXECUTING",
+            "route_leg_index": 1 if index == 4 else 0,
+            "route_target": "route:straight" if index == 4 else "station:gate",
+            "route_dwell_left_s": 0.0,
+            "skill_station_id": "gate" if index == 3 else None,
+            "goal_distance_m": 0.4 if index == 4 else (1.2 if index == 3 else 10.0),
+            "station_remaining_m": 1.0 if index == 3 else None,
+            "lateral_m": lateral,
+            "follower_config_version": "pure-pursuit-v2",
+        }
+        for index, (state, lateral) in enumerate([
+            ("driving", 0.0),
+            ("driving", 3.0),
+            ("driving", 4.0),
+            ("dwelling", 0.0),
+            ("done", 0.0),
+        ])
+    ]
+    result = compute_route_metrics(records)
+    assert result["route_lateral_rms_m"] == pytest.approx(2.236, abs=0.001)
+    assert result["route_lateral_p95_abs_m"] == 4.0
+    assert result["route_lateral_max_abs_m"] == 4.0
+    assert result["route_station_arrival_count"] == 1
+    assert result["route_station_arrivals"][0]["goal_distance_m"] == 1.2
+    assert result["route_final_goal_error_m"] == 0.4
+    assert result["route_dwell_frames"] == 1
+    assert result["route_leg_count"] == 2
+    assert result["route_mission_succeeded"] is True
+    assert result["route_follower_versions"] == ["pure-pursuit-v2"]

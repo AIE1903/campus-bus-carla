@@ -39,6 +39,20 @@ def test_clipped_measurement_keeps_raw_and_control_values() -> None:
     assert measurement.as_dict()["raw_distance_m"] == measurement.raw_distance_m
 
 
+def test_bottom_edge_within_margin_counts_as_clipped() -> None:
+    """实测 Town10：贴住障碍物时框底边 357/360，原来差 1 像素没触发裁切。"""
+    measurement = measure_detection(_det(357.0), CAM, corridor_half_width_m=1.75)
+    assert measurement.clipped
+    assert measurement.distance_m == pytest.approx(1.2)
+    assert measurement.raw_distance_m > measurement.distance_m
+
+
+def test_box_away_from_bottom_edge_is_not_clipped() -> None:
+    measurement = measure_detection(_det(330.0), CAM, corridor_half_width_m=1.75)
+    assert not measurement.clipped
+    assert measurement.distance_m == pytest.approx(measurement.raw_distance_m)
+
+
 def test_invalid_measurement_has_reason_instead_of_zero() -> None:
     measurement = measure_detection(_det(CAM.horizon_v), CAM, corridor_half_width_m=1.75)
     assert measurement.distance_m is None

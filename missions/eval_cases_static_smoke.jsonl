@@ -1,0 +1,4 @@
+{"case_id":"V01","pair_id":"V01-V02","instruction":"若前方道路可通行，就前进 100 米并最终停稳；否则保持停车。","expect":{"version":1,"skills":[{"name":"go_forward","distance_m":100}]},"plan_text":"{\"version\": 1, \"skills\": [{\"name\": \"go_forward\", \"distance_m\": 100}]}"}
+{"case_id":"V02","pair_id":"V01-V02","instruction":"若前方道路可通行，就前进 100 米并最终停稳；否则保持停车。","expect":{"version":1,"skills":[{"name":"stop"}]},"plan_text":"{\"version\": 1, \"skills\": [{\"name\": \"stop\"}]}"}
+{"case_id":"L01","instruction":"沿当前直道前进 30 米后停车。","expect":{"version":1,"skills":[{"name":"go_forward","distance_m":30}]},"plan_text":"{\"version\": 1, \"skills\": [{\"name\": \"go_forward\", \"distance_m\": 30}]}"}
+{"case_id":"L02","instruction":"保持停车，不要起步。","expect":{"version":1,"skills":[{"name":"stop"}]},"plan_text":"{\"version\": 1, \"skills\": [{\"name\": \"stop\"}]}"}

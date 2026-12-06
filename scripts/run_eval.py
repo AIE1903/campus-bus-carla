@@ -37,6 +37,17 @@ COMPLETION_ROWS = (
     ("completion_reason", "结束原因", ""),
 )
 
+ROUTE_ROWS = (
+    ("route_lateral_rms_m", "横向误差 RMS", "m"),
+    ("route_lateral_p95_abs_m", "横向误差 P95", "m"),
+    ("route_lateral_max_abs_m", "横向误差最大", "m"),
+    ("route_station_arrival_count", "到站次数", "次"),
+    ("route_station_error_max_m", "站点误差最大", "m"),
+    ("route_final_goal_error_m", "终点误差", "m"),
+    ("route_dwell_frames", "停留帧数", "帧"),
+    ("route_mission_succeeded", "路线任务成功", ""),
+)
+
 #: 只有「看图」的适配器（yolo_rule）才有这些
 PERCEPTION_ROWS = (
     ("first_detection_distance_m", "首次检测距离", "m"),
@@ -128,6 +139,11 @@ def main() -> int:
     if (spec or {}).get("measure_recovery") and summary_file.is_file():
         summary = json.loads(summary_file.read_text(encoding="utf-8"))
         result.update(summary.get("interaction", {}))
+    if result.get("route") and summary_file.exists():
+        summary = json.loads(summary_file.read_text(encoding="utf-8"))
+        mission = summary.get("mission") or {}
+        if "mission_succeeded" in mission:
+            result["route"]["route_mission_succeeded"] = bool(mission["mission_succeeded"])
     checks = metrics.check_expectations(result, (spec or {}).get("expect"))
 
     print(f"run       : {run_dir.name}")
@@ -137,6 +153,8 @@ def main() -> int:
     print(f"protection: {result['protection_policy']}")
     _print_rows("核心指标", REPORT_ROWS, result)
     _print_rows("任务完成", COMPLETION_ROWS, result)
+    if result.get("route"):
+        _print_rows("路线跟随", ROUTE_ROWS, result["route"])
     _print_rows("感知", PERCEPTION_ROWS, result)
     if result["protection_frame_count"]:
         _print_rows("保护介入（已单列）", PROTECTION_ROWS, result)

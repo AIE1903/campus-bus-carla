@@ -1,0 +1,292 @@
+# VLM 自然语言任务 Agent（第一版）
+
+**状态：离线实现与 2026-12-05 真实 Qwen 离线对照已完成；未运行 CARLA。**
+文中的 100 m、停稳和超调都是待云端/GPU 联调验收的目标，不是已取得的闭环结果。
+公共字段（`route_progress_m`、`missions.jsonl`、逐帧任务字段）仍需 B／仿真／D 审查。
+
+2026-12-05 真实 Qwen 结果：同一图像、指令和 strict 判定下，`mission-prompt-v3/v4/v5` 的语言用例分别只有 **1/5、2/5、2/5** 计划正确；直接 `go_forward` 任务仍会把冗余 `stop` 追加为第二项并被旧解析器拒绝。v5 的真实 Town10 单图／四图对照为 **2/2 计划正确、1/1 输入对照有效**，但序列是空路，双方无胜负，不能据此宣称动态避障收益。随后用户同意试做 `mission-parser-v2`，仅对上述精确冗余形式做版本化归一化；真实同输入复测为 **5/5 计划正确**，其中 3 个重复 `stop` 输出被明确记录为 `redundant_terminal_stop_removed`。真实 Qwen 复测仍未执行 CARLA，旧 schema 的静默放宽未被采用。
+
+## 1. 边界
+
+第一版是 **VLM 自然语言任务 Agent＋受限技能**，不是逐帧 VLA：
+
+```text
+自然语言任务＋当前 RGB＋任务状态
+        ↓
+JsonMissionPlanner / QwenMissionPlanner（低频，只产计划原文）
+        ↓
+围栏剥离 → 严格 JSON → 技能白名单/参数/身份校验
+        ↓
+MissionExecutor（目标锁存、状态机、停稳确认）
+        ↓
+MissionRule 任务动作 ＋ 现有 YOLO＋规则障碍动作 → 取更保守者
+        ↓
+现有 AgentLoop / hold-last / watchdog / Recorder → CARLA
+```
+
+- 模型不输出油门、制动、转向、坐标或路线点；路线技能只能引用运行器注入的 ID。
+- `go_forward`/`stop` 是任务技能；`pause/resume/abort` 是外部监督命令，模型不能生成 `resume`。
+- `--planner json` 是显式结构化对照/回退，run 会标成 `planner_type=json`、`realtime_vlm=false`；
+  同一个 run 不会静默切换规划器。
+- 直道任务保持单前视、单技能；路线任务已接有序 `follow_route`／`stop_at_station`、真实位姿反馈和 dwell 后起步，但目前只有平面 FakeEnv 端到端证据，真实 CARLA 路线仍待验收。
+- 多图离线输入／对照机制已实现；真实动态对照、在线多图、真实六路 BEV 结果和模型反馈重规划仍不在当前已验证路径中。
+
+## 2. 计划 schema
+
+模型或 `--mission-file` 只能提供计划载荷：
+
+```json
+{"version": 1, "skills": [{"name": "go_forward", "distance_m": 100.0}]}
+{"version": 1, "skills": [{"name": "stop"}]}
+{"version": 1, "skills": [{"name": "stop_at_station", "station_id": "gate"}, {"name": "follow_route", "route_id": "campus_loop"}]}
+```
+
+`mission_id` 由运行器生成，`plan_id = <mission_id>-p1`，`revision=1`；载荷里出现这些身份字段
+会按未知字段拒绝。
+
+严格解析规则：
+
+- 只允许去空白/BOM、去**整段**最外层代码围栏；围栏外的散文、多个围栏、JSON 前后多余内容拒绝。
+- 拒绝重复键、`NaN/Infinity`、未知字段、未知技能、空技能、直线／路线混合多技能、布尔/字符串冒充距离。
+- `go_forward`／`stop` 保持单技能；有序路线技能可串联，但只能引用运行器注入的 route/station ID，首版不隐式拼接跨路线进度。
+- **`mission-parser-v2`（契约版本 2）的唯一例外**：恰好一个 `go_forward` 后紧跟一个冗余 `stop` 时，归一化为单个 `go_forward`，并记录 `normalization=redundant_terminal_stop_removed`。其他顺序、三段技能或带非法字段的组合仍拒绝。
+- 原始模型文本继续写入 `plan_raw.raw_text`；`plan_parsed` 和实际执行计划另存规范化后的技能、`parser_version` 与 `normalization`，不以原文覆盖规范化证据。
+- `distance_m` 必须是有限数值，默认 `[1.0, 200.0]`；越界拒绝，不截断。
+- `stop` 不接受 `distance_m`；`version` 必须是整数 `1`。
+- 规范化后比较技能和参数，不比较原始空格/键顺序；`100` 与 `100.0` 视为同一计划。
+
+`MissionRequest` 只含任务、当前图、观测身份、任务进度/速度和允许技能；**不含**
+`truth_distance_m`/`truth_in_corridor`/`truth_target`。Qwen prompt 也不含 YOLO/Track/BEV 结果，
+因此第一版是「VLM 直接看图规划＋共享 YOLO 安全底座」，不是纯 VLM 端到端。
+
+## 3. 状态机
+
+| 状态 | 进入 | 离开/动作 |
+|---|---|---|
+| `WAITING_FOR_PLAN` | 新任务，尚无合法计划 | 保持 STOP；合法 go→`READY`；stop→`STOPPING`；解析失败→`REJECTED`；规划异常/超时→`FAILED` |
+| `READY` | 计划合法，等待有效观测 | 障碍不阻断→`EXECUTING`；阻断→`BLOCKED`；暂停→`PAUSED`；中止→`ABORTED` |
+| `EXECUTING` | 执行相对距离任务 | 到目标→`STOPPING`；底层 STOP→`BLOCKED`；暂停/中止 |
+| `BLOCKED` | 障碍或安全状态阻止继续 | 目标不变；障碍解除且有新观测→`EXECUTING` |
+| `STOPPING` | 到目标、stop 技能或中止 | 持续 STOP；停稳保持满足→`SUCCEEDED` |
+| `PAUSED` | 明确监督命令 | 保持 STOP；仅合法 `resume` 且安全条件满足才回原状态/`BLOCKED` |
+| `SUCCEEDED/REJECTED/ABORTED/FAILED` | 终态 | 保持 STOP；新任务必须新 `mission_id` |
+
+- 计划接受时锁存 `start_progress_m`，目标为 `p0 + distance`；`BLOCKED` 恢复后仍指向最初目标。
+- 到目标只进入 `STOPPING`；`SUCCEEDED` 还要求速度 ≤ `MISSION_STANDSTILL_MPS` 并持续
+  `MISSION_STANDSTILL_HOLD_S`。记录目标、停稳开始、成功时刻和超调。
+- 停稳阈值、保持时间、距离上下界是**暂定工程值**，D／仿真冻结前只报告原始值，不宣称精确停在 100 m。
+- 直道 `progress_m` 是前向投影，不是弯道弧长；回退时保持 STOP 并记录，不用回退值推进。
+- 路线任务使用路线弧长投影，并在任务状态内另记 `driving/arriving/dwelling/done`、段号和 dwell 剩余。只有投影到末端且实际目标距离也在判定半径内才算到站；全部路线段完成后再经停稳保持进入 `SUCCEEDED`。车辆累计里程继续单独记录。
+
+## 4. 控制合成
+
+`compose_actions(mission_action, obstacle_action, state)`：
+
+1. 任务状态不允许前进，或任一输入 `STOP` → `throttle=0, brake=1, intent=STOP`。
+2. 否则 `brake=max(mission.brake, obstacle.brake)`；有制动则 `throttle=0`。
+3. 无制动时 `throttle=min(mission.throttle, obstacle.throttle)`。
+4. 非路线任务双方 `steer` 仍必须为 0。路线任务由 Pure Pursuit 跟随器独占转向权威，障碍 STOP 和任务制动保留其方向；障碍侧再提供非零转向时记 `unsupported_steer` 并 STOP，不做隐式转向平均。
+5. 保留障碍适配器 `Action.meta`（YOLO 感知字段），并附加任务诊断字段。
+
+`MissionRule` 用剩余距离限制目标速度：
+
+```text
+remaining <= 0            → STOP
+desired = min(cruise, max(creep, sqrt(2 * decel * remaining)))
+throttle/brake = 速度误差比例控制（有上限）
+```
+
+## 5. 记录
+
+新增懒创建的 `missions.jsonl`，事件包括：
+
+```text
+plan_submitted / plan_raw / plan_parsed / plan_rejected / plan_accepted /
+plan_latched / state_transition / standstill_detected / run_timeout / summary /
+plan_timeout / plan_late_discarded / plan_worker_left_running / route_leg_finished
+```
+
+每条带 `mission_id`、`plan_id`，计划接受时带原始文本、解析后计划、模型/提示词/来源图像身份、
+延迟与观测年龄。`frames.jsonl` 新增逐帧：
+
+```text
+mission_id / plan_id / plan_revision / parser_version / normalization / mission_state / mission_progress_m /
+mission_remaining_m / mission_target_m / mission_stop_reason /
+mission_action_intent / obstacle_action_intent / composition / unsupported_steer /
+route_state / route_target / route_leg_index / route_dwell_left_s /
+trajectory_config_version / follower_config_version / lateral_m / heading_error_deg /
+target_speed_mps / skill_route_id / skill_station_id / steer_authority
+```
+
+任务计划图同步保存到 `mission_images/<mission_id>_preplan.png`；它不是底层 YOLO 推理输入图，
+两者不能混用。`summary.json` 保留底层 `frames/vla_calls/watchdog_frames/...`，另加 `mission`
+块；保护介入仍按 `action_source` 单独统计，不混入任务停车。
+
+任务停车归因至少区分：`task_requested_stop`、`goal_reached`、`obstacle_stop`、
+`external_pause`、`external_abort`、`plan_rejected`、规划/运行超时。`protection_stop`
+由现有 `action_source=watchdog/stale_observation/adapter_error` 单独计数，任务状态不伪造。
+
+记录/评估注意：
+
+- `run_eval.py` 的 `completed` 仍按场景 `route_length_m` 判断，**不能代表任务成功**；任务结果看
+  `summary.json` 的 `mission` 块和 `missions.jsonl`。
+- `replay_decisions.py` 目前只重建注册表里的适配器；`adapter=mission_agent` 的 run 还不能直接
+  重放，任务层重放需要同时加载计划和任务记录，属于后续工作。
+- 执行器在 `AgentLoop` 工作线程更新，相对实际应用动作可能有一帧滞后；`frames.jsonl` 同时保留
+  `action_source` 和 `mission_state`，不能只看其中一列判断归因。
+
+## 6. 运行
+
+结构化对照：
+
+```powershell
+python scripts/run_mission.py --scenario mission_free_100 `
+  --adapter yolo_rule --planner json `
+  --mission-file missions/go_forward_100.json `
+  --record-inference-images
+```
+
+路线／多站任务（仓内 `synthetic_*` 文件只验证 schema／FakeEnv，不是真实 CARLA 路线）：
+
+```powershell
+python scripts/run_mission.py --scenario mission_free_100 `
+  --adapter yolo_rule --planner json `
+  --mission-file missions/route_stations_demo.json `
+  --routes missions/synthetic_routes.json `
+  --stations missions/synthetic_stations.json
+```
+
+真实路线需另提供由 CARLA 路线采样导出的版本化库；`--require-verified-stations` 会拒绝 `verified=false` 站点。运行前校验库与 ID，预规划及执行失败时保持 STOP。`meta.json` 记录库版本、文件 SHA-256、生成器／跟随器配置和实际执行 ID。
+
+实时 Qwen：
+
+```powershell
+python scripts/run_mission.py --scenario mission_free_100 `
+  --adapter yolo_rule --planner qwen `
+  --instruction "沿当前直道前进100米，最后停稳" `
+  --record-inference-images
+```
+
+- `--planner json` 必须给 `--mission-file`；文件不存在启动前退出 2。
+- `--planner qwen` 必须给 `--instruction`；缺 `torch/transformers/qwen-vl-utils` 启动前退出 2，
+  提示安装 [`requirements-qwen.txt`](../requirements-qwen.txt)，不静默换 JSON。
+- 规划前先 `env.tick(STOP)` 并写一帧 `action_source=mission_preplan_hold`；规划超时/异常后
+  车辆保持 STOP 跑 `--hold-s` 秒，留下「没有移动」的证据。
+- `AgentLoop` 用 `initial_action=STOP` 起步；结束条件用执行器终态，不用 `runtime.completed`。
+- `--pause-at-m`/`--resume-after-s` 是受控测试钩子（`source=supervisor_cli`），用于 P1-M06。
+- **暂停/中止不是只改状态标签**：`AgentLoop` 的 `control_override` 在每次实际 tick 前和采用异步
+  结果前检查；只要执行器不在 `EXECUTING`，就强制 `throttle=0/brake=1`，`action_source` 记为
+  `mission_supervisor`。暂停／中止使旧在飞结果失效，**包括已经完成但尚未采用的结果**；
+  恢复后首个可前进推理必须来自恢复后的新观测。READY/BLOCKED/STOPPING 保留执行器反馈，
+  但覆盖期间的推理记 `action_will_apply=false`，不计入实际采用的 `vla_calls`。
+  若同一结果**既已超时又被覆盖丢弃**，事件记 `discarded_supervisor`、**不计入 `late_results_discarded`**：
+  两者都不执行，差别只在计数归属；超时本身仍按实际完成时刻裁决（见 `docs/decision-foundation.md` §4）。
+- 规划超时后的 worker 仍可能未结束；summary 的 `plan_worker` 记录
+  `timed_out/done/late_recorded/left_running/late_grace_s`。失败 STOP 保持后，运行器按
+  `--plan-late-grace-s`（暂定默认 1 秒）做**有界收尾**，只等待并记录 `plan_late_discarded`，
+  不执行迟到计划；仍未结束时明确写 `plan_worker_left_running`。当前仍是 Python 线程，
+  `os._exit` 只是 CLI 兜底，**不是进程隔离或生命周期管理**。
+
+Qwen 注意：当前 `mission-prompt-v5` 明确非路线计划只能有一项技能，`go_forward` 已包含到目标后的减速、停车与停稳确认，不得在它后面再追加 `stop`；schema 仍按原规则严格拒绝重复技能，不通过放宽解析来掩盖模型输出问题。
+权重在首次 `plan()` 时加载（可能包含下载），会计入 `--max-plan-s`；建议先在目标机器预热
+缓存，否则首次运行可能按规划超时处理并保持停车。模型不可用、显存不足或输出异常都不会触发
+JSON 回退，必须另起 `--planner json` run 并单独标记。
+
+云端已验证组合（2026-12-01，`C_云环境事实表`）：Python 3.11.18、torch 2.15.0+cu132、
+torchvision 0.29.2、transformers 5.24.1、qwen-vl-utils 0.0.14。仓内 `requirements-qwen.txt`
+仍保留范围以兼容不同 CUDA；完整 `pip freeze` 以云侧 `env_freeze.txt` 为准，复制进仓前不把
+部分版本写成完整 lock。每次 Qwen plan 的 `plan_raw` 记录实际 `model_commit_hash` 和运行时版本。
+
+场景：
+
+| 场景 | 用途 |
+|---|---|
+| `mission_free_100` | 静止起步、空路、100 m 任务 |
+| `mission_blocked_40` | 前方 40 m 持续占道；验证障碍优先与视觉反事实 |
+
+完整真实验收矩阵（M04 为成对两例，因此共 9 次运行）：
+
+```powershell
+python scripts/run_validation_matrix.py --suite agent-full `
+  --town Town10HD_Opt --record-inference-images `
+  --model Qwen/Qwen2.5-VL-7B-Instruct
+```
+
+M01／M02／M06／M07 要求任务成功且无碰撞，并核对实际计划；M03 要求保持 `BLOCKED` 且不碰撞，
+不能把持续占道导致的超时写成任务成功；M04 要求空路计划为 `go_forward(100)`、占道计划为 `stop`，
+两例都正确才算反事实配对通过；M05 用 1 ms 规划时限强制真实规划器超时，要求 `FAILED`、
+`plan_error=plan_timeout` 且零位移；M08 保留行人场景完成或超时结果，但要求无碰撞且有实际推理记录。
+`--suite agent` 仍是 M01／M06 快速 JSON smoke，`--suite qwen` 仍是 M02 单项，二者都不代表完整矩阵。
+
+## 7. 离线评估
+
+```powershell
+python scripts/eval_mission_plans.py --cases missions/eval_cases_static_smoke.jsonl `
+  --planner static --strict
+python scripts/eval_mission_plans.py --cases <cases.jsonl> --planner qwen --out result.json --require-visual
+```
+
+用例 JSONL 字段：`case_id / pair_id / image / instruction / expect / plan_text`。`static` 模式
+只比较已保存的 `plan_text`；`qwen` 模式才加载模型。
+
+配对规则：
+
+- `ok=true` 要求恰好两个成员、两个不同 `case_id`、相同 `instruction`、两个计划都正确；
+- 成员带图时 `kind=visual`，按解码后的形状、类型和像素计算 SHA-256；两张图都存在且内容不同，
+  才 `visual_input_ok=true`。只有一个成员带图时 `kind=visual_incomplete`，没有图时 `kind=structural`；
+- `visual_ok=true` 还要求 `evidence_mode=qwen_live`，且每个成员都有 `planner_type=qwen`、模型 ID
+  和本次模型原文；模型 revision／commit hash／prompt version 随单例输出保存。`qwen_live` 只表示
+  本次实际调用模型，不表示 CARLA 在线闭环；
+- 静态预填计划即使有不同图片，也只能得到 `visual_input_ok`，不能得到模型视觉 `visual_ok`。
+  `summary` 分列 `pairs_ok / visual_pairs / visual_input_pairs_ok / visual_pairs_ok`；
+- `--strict` 检查单例计划、结构配对及已提供图像的配对有效性；`--require-visual` 隐含 strict，
+  还要求至少一个配对且所有配对都有真实 Qwen 视觉证据。原始无图 static smoke 可用 `--strict`，
+  但不能通过 `--require-visual`。真实 V01/V02 占道反事实图像仍需 CARLA 采集，本轮尚未形成该配对结果。
+
+### 同模型单图／多图对照
+
+用例可另带 `input_mode`、`comparison_id`、`motion_label` 和 `history`：
+
+```json
+{"case_id":"approach_multi","comparison_id":"approach-1","motion_label":"approaching","input_mode":"history","instruction":"判断运动并规划","expect":{"version":1,"skills":[{"name":"stop"}]},"history":[{"image":"f0.png","observation_id":"o0","timestamp":10.0},{"image":"f1.png","observation_id":"o1","timestamp":10.05}]}
+```
+
+- `history` 为 2–4 帧，经 `ObservationHistory` 校验时间严格递增；Qwen 实际收到 oldest→newest 图像和相对时间，`input_metadata` 记录图像数、ID、时刻和顺序。
+- 同一 `comparison_id` 必须恰好包含 single／history 两个成员，当前图像指纹、任务和期望一致；历史帧内容不得重复。
+- `model_input_ok` 要求实际返回的输入元数据与请求一致；静态预填文本只能得到 `structural_ok`，不能得到真实模型对照证据。
+- 结果分列双方计划、延迟、显存、`history_plan_win／single_plan_win／both_plan_ok`。`--require-dynamic` 要求真实 Qwen 输入证据与动态标签齐全，**不要求多图必须胜出**，负收益同样保留。
+- 2026-12-05 已完成真实 Town10 单图／四图离线输入对照，双方计划相同且输入元数据有效；该序列无动态障碍，因此仍没有动态收益结论，在线低频多图重规划也尚未接入。
+
+## 8. 验证边界
+
+本地已完成：
+
+- schema/解析/校验、状态机、任务速度约束、保守合成、AgentLoop 反馈增量、Recorder 任务记录、
+  JSON 规划器、FakeEnv 端到端、Qwen prompt/依赖边界、暂停/中止 override、规划迟到结果和
+  反事实配对完整性，以及路线计划→执行器→适配器→实际动作的多站平面 FakeEnv 端到端测试。
+- `python -m pytest -q`：**373 passed, 1 warning**。
+- 2026-12-05 已实际加载 Qwen 并完成上述语言／单图／多图离线对照；未运行 CARLA、未产生真实 100 m 或占道视觉反事实结果。`mission-parser-v2` 的同输入复测为 **5/5 计划正确**，精确冗余归一化与回归用例均有本地和云端证据，公共契约审查仍待完成。
+
+仍需云端/GPU 或组内确认：
+
+- 官方图 M01–M08（JSON 100 m、实时 Qwen 100 m、障碍、视觉反事实、超时、暂停恢复、道外、行人）。
+- Qwen 在线 M02／M04、Windows＋NVIDIA 校园运行者、LG600/Undergarden 与公共运行时接入。
+- D 的停稳/超调/误停/保护介入口径；B＋C 的 Qwen、schema 与反事实样本冻结。
+- 公共字段审查；多图离线输入与对照机制已实现但无真实 Qwen 动态结果，在线多图和模型反馈重规划仍未接入；真实六路 BEV 运行结果另见 BEV 契约，仍待验收。
+- 路线／车站已接 schema、执行器、CLI、记录和 dwell 后起步，并有平面 FakeEnv 多站端到端用例；真实 CARLA 弯道、停准、多站路线和校园 verified 站点仍未验收。
+
+## 9. 公共契约增量
+
+| 增量 | 兼容性 |
+|---|---|
+| `Observation.extra["route_progress_m"]` | 只加字典键；旧适配器忽略，`Observation` dataclass 不变 |
+| `AgentLoop(initial_action=..., control_override=...)` | 可选参数；默认 `None` 保持旧行为；override 可返回 `ControlOverride(..., discard_inference=...)` |
+| `mission_supervisor` action source / `supervisor_frames` | 任务层暂停/中止强制制动；与 `watchdog` 分开统计 |
+| `Recorder.write_mission()` / `save_mission_image()` / 新帧字段 | 懒创建，旧 run 产物不变 |
+| `PlannerOutput.model_commit_hash/runtime_versions` | 可选字段；实际模型身份可追溯 |
+| `campus_vla/mission/*` | 新包；不改注册表和 `mock/yolo_rule/yolo_temporal_rule` |
+| `requirements-qwen.txt` | 独立可选环境，不进入基础安装 |
+
+`MissionAdapter` 实现现有 `VLAAdapter`，包住一个障碍适配器；因此
+[`decision-foundation.md`](decision-foundation.md) 的 hold-last/watchdog/记录语义和
+[`vla-contract.md`](vla-contract.md) 的适配器契约都不需要改写。

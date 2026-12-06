@@ -51,6 +51,8 @@ class PurePursuitFollower:
         stop_speed_mps: 目标速度低于它即按停车处理。
         speed_preview_m: 取目标速度用的近端预览距离。转向仍用前视距离，
             但速度必须看更近的点，否则终点附近会因为"前视到 v=0"提前停车。
+        terminal_stop_radius_m: 只有自车距终点不超过该半径时，预览到的终点零速
+            才直接表示停车；更早时回退到当前轨迹点速度，避免提前停死。
     """
 
     name = "pure_pursuit"
@@ -67,7 +69,8 @@ class PurePursuitFollower:
         brake_gain: float = 1.2,
         stop_speed_mps: float = 0.2,
         speed_preview_m: float = 2.0,
-        config_version: str = "pure-pursuit-v1",
+        terminal_stop_radius_m: float = 0.5,
+        config_version: str = "pure-pursuit-v2",
     ) -> None:
         for name, value in (
             ("lookahead_m", lookahead_m),
@@ -77,6 +80,8 @@ class PurePursuitFollower:
         ):
             if not math.isfinite(float(value)) or float(value) <= 0.0:
                 raise ValueError("%s 必须为正数，得到 %r" % (name, value))
+        if not math.isfinite(float(terminal_stop_radius_m)) or terminal_stop_radius_m <= 0.0:
+            raise ValueError("terminal_stop_radius_m 必须为正数")
         if not 0.0 < min_lookahead_m <= max_lookahead_m:
             raise ValueError(
                 "前视距离上下限不合法：min=%r max=%r" % (min_lookahead_m, max_lookahead_m)
@@ -91,6 +96,7 @@ class PurePursuitFollower:
         self.brake_gain = float(brake_gain)
         self.stop_speed_mps = float(stop_speed_mps)
         self.speed_preview_m = float(speed_preview_m)
+        self.terminal_stop_radius_m = float(terminal_stop_radius_m)
         self.config_version = str(config_version)
 
     def describe(self) -> Dict[str, Any]:
@@ -106,6 +112,7 @@ class PurePursuitFollower:
             "brake_gain": self.brake_gain,
             "stop_speed_mps": self.stop_speed_mps,
             "speed_preview_m": self.speed_preview_m,
+            "terminal_stop_radius_m": self.terminal_stop_radius_m,
             "config_version": self.config_version,
         }
 
@@ -138,6 +145,13 @@ class PurePursuitFollower:
         # 终点附近提前看到 v=0（前视 8 m 就停 8 m），表现为"离站还有一段就停死"。
         s_speed_target = min(s_ego + self.speed_preview_m, trajectory.length_m)
         speed_target_point = trajectory.at(s_speed_target)
+        distance_to_end = max(0.0, trajectory.length_m - s_ego)
+        if (
+            speed_target_point.v_mps <= self.stop_speed_mps
+            and distance_to_end > self.terminal_stop_radius_m
+        ):
+            speed_target_point = trajectory.at(s_ego)
+            s_speed_target = s_ego
 
         theta = math.radians(yaw_deg)
         cos_theta, sin_theta = math.cos(theta), math.sin(theta)
@@ -175,7 +189,7 @@ class PurePursuitFollower:
                 "current_speed_mps": speed,
                 "heading_error_deg": math.degrees(alpha),
                 "steer_rad": steer_rad,
-                "distance_to_end_m": max(0.0, trajectory.length_m - s_ego),
+                "distance_to_end_m": distance_to_end,
             },
         ).clamped()
 

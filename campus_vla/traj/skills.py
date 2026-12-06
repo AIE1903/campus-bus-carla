@@ -132,10 +132,15 @@ def follow_route(
     *,
     generator: Optional[RouteTrajectoryGenerator] = None,
     start_s: Optional[float] = None,
+    stop_at_end: bool = False,
 ) -> RoutePlan:
-    """沿整条路线生成期望轨迹（从自车投影点起）。"""
+    """沿整条路线生成期望轨迹；``stop_at_end=True`` 时末点速度为零。"""
     active = generator or RouteTrajectoryGenerator()
     trajectory = active.generate_from_s(route.points, ego, start_s=start_s)
+    if stop_at_end:
+        trajectory = _apply_stop_profile(
+            trajectory, decel_mps2=active.max_decel_mps2
+        )
     return RoutePlan(
         command="follow_route",
         trajectory=trajectory,
