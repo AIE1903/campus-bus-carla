@@ -528,7 +528,14 @@ class CarlaEnv:
     # ------------------------------------------------------------ 真值
 
     def bumper_location(self) -> Any:
-        """前保险杠中点的世界坐标（proposal §4.2 的真值基准点）。"""
+        """前保险杠中点的世界坐标（proposal §4.2 的真值基准点）。
+
+        先判 ``is_alive``：CARLA 里对**已销毁的 actor** 访问 ``bounding_box`` 是
+        原生访问违例（客户端直接崩，Python 层拿不到 traceback）。实测踩过一次，
+        所以这里宁可返回一个明确的异常，也不要让进程消失。
+        """
+        if self._ego is None or not self._ego.is_alive:
+            raise RuntimeError("自车 actor 已不存在（spawn 失败或被销毁），无法取保险杠位置")
         bbox = self._ego.bounding_box
         return self._ego.get_transform().transform(
             self._carla.Location(x=bbox.location.x + bbox.extent.x, y=bbox.location.y, z=0.0)
