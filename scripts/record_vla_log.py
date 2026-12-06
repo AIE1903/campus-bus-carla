@@ -37,12 +37,14 @@ class VlaLogWriter:
     """把"能凑齐六路"的帧写成录制包。写盘在后台线程，队列满计数丢弃。"""
 
     def __init__(self, out_dir: Path, run_id: str, camera_specs: Any,
-                 record_hz: float = 10.0, queue_size: int = 32) -> None:
+                 record_hz: float = 10.0, queue_size: int = 32,
+                 frame_tolerance: int = 1) -> None:
         self.dir = Path(out_dir) / run_id
         self.images_dir = self.dir / "images"
         self.images_dir.mkdir(parents=True, exist_ok=True)
         self._frames_fp = open(self.dir / "frames.jsonl", "w", encoding="utf-8")
         self._record_dt = 1.0 / float(record_hz)
+        self._frame_tolerance = int(frame_tolerance)
         self._next_ts = 0.0
         self._last_written_frame = -1
         self._lock = threading.Lock()
@@ -115,20 +117,29 @@ class VlaLogWriter:
         self._next_ts = sim_ts + self._record_dt
         return True
 
-    def record(self, env: Any, sim_ts: float, ego_pose: Any) -> int:
-        """把这个 tick 里"新出现且能凑齐六路"的帧落盘，返回写入帧数。"""
+    def record(self, env: Any, sim_ts: float, ego_pose: Any, speed_mps: float = None) -> int:
+        """把这个 tick 里"新出现且能凑齐六路"的帧落盘，返回写入帧数。
+
+        用**容差组装**（默认 ±1 帧）：`sensor_tick > 0` 时六路相位不同步，严格同帧
+        命中率极低。实际帧号与跨度都写进 ``sync``，事后可按 ``max_span_frames`` 筛样本。
+        """
         written = 0
-        for fid in env.assemblable_frames():
+        for fid in getattr(env, "buffered_frame_ids", lambda: [])():
             if fid <= self._last_written_frame:
                 continue
-            res = env.multi_camera_frame_at(fid, sim_ts)
+            # 每帧的时间戳用它自己那批的 sensor 时间（六路取 span 内首帧即可）；
+            # 用当前 tick 的 sim_ts 会让同一批多帧共享一个时间戳 → 回放采样全错位
+            res = env.multi_camera_frame_tolerant(fid, sim_ts, tolerance=self._frame_tolerance)
+            frame_ts = float(sim_ts)
+            if getattr(res, "frames", None):
+                frame_ts = float(res.frames[0].sim_timestamp)
             if not res.complete:
                 self.incomplete_ticks += 1
                 self._write_record({
-                    "frame_id": int(fid), "sim_ts": round(float(sim_ts), 4),
+                    "frame_id": int(fid), "sim_ts": round(float(frame_ts), 4),
                     "sync": {"status": "incomplete",
-                             "excluded": dict(res.excluded),
-                             "max_time_delta_s": res.max_time_delta_s},
+                             "tolerance": self._frame_tolerance,
+                             "excluded": dict(res.excluded)},
                     "images": None,
                 })
                 continue
@@ -143,18 +154,40 @@ class VlaLogWriter:
 
             self._write_record({
                 "frame_id": int(fid),
-                "sim_ts": round(float(sim_ts), 4),
+                "sim_ts": round(float(frame_ts), 4),
                 "ego": {"x": float(ego_pose.x_m), "y": float(ego_pose.y_m),
                         "z": float(ego_pose.z_m), "yaw": float(ego_pose.yaw_deg),
-                        "roll": float(ego_pose.roll_deg), "pitch": float(ego_pose.pitch_deg)},
-                "sync": {"status": "complete", "excluded": {},
-                         "max_time_delta_s": res.max_time_delta_s},
+                        "roll": float(ego_pose.roll_deg), "pitch": float(ego_pose.pitch_deg),
+                        # 速度是 B1 基线（匀速外推）的必需字段；没有它回放只能报错或从相邻帧推
+                        "speed_mps": float(speed_mps if speed_mps is not None
+                                          else self._speed_of(env))},
+                "sync": {"status": "complete",
+                         "tolerance": self._frame_tolerance,
+                         "max_span_frames": res.max_span_frames,
+                         "frames": res.as_dict()["frames"],
+                         "excluded": {}},
                 "images": images,
             })
             self._last_written_frame = fid
             written += 1
         self.written_frames += written
         return written
+
+    @staticmethod
+    def _speed_of(env: Any) -> float:
+        """兜底取速度。**不要指望 env.ego_state()** —— CarlaEnv 没有这个方法，
+        实测它让整包数据的 speed_mps 全是 0（B0 与 B1 因此算出完全一样的结果）。
+        调用方应该直接把 ``TickResult.speed_mps`` 传进 ``record()``。
+        """
+        for attr in ("ego_state", "ego_pose"):
+            fn = getattr(env, attr, None)
+            if fn is None:
+                continue
+            try:
+                return float(getattr(fn(), "speed_mps"))
+            except Exception:
+                continue
+        return 0.0
 
     def _write_record(self, rec: Dict[str, Any]) -> None:
         self._frames_fp.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -194,6 +227,15 @@ def main() -> int:
     ap.add_argument("--out", default="runs")
     ap.add_argument("--town", default=None)
     ap.add_argument("--no-render", action="store_true")
+    ap.add_argument("--frame-tolerance", type=int, default=1,
+                    help="六路允许的帧号跨度。0=严格同帧（sensor_tick>0 时命中率极低）；"
+                         "1=允许差一帧，落盘时记 max_span_frames 便于事后筛")
+    ap.add_argument("--bev-sensor-tick", type=float, default=0.2,
+                    help="六路相机出图间隔（秒）。0=每步都出图，实测 6 路 20Hz 回调"
+                         "会把客户端压垮（几十秒后 Aborted）；0.2=5Hz 稳定，且 2Hz 采样仍有余量")
+    ap.add_argument("--timeout-s", type=float, default=120.0,
+                    help="CARLA 客户端超时。六路相机一个 tick 远慢于单路，"
+                         "默认 20 s 会超时并把客户端拖进坏状态（实测直接访问违例崩溃）")
     args = ap.parse_args()
 
     try:
@@ -215,13 +257,16 @@ def main() -> int:
     run_id = args.run_id or time.strftime("vla_%Y%m%d_%H%M%S")
 
     env = CarlaEnv(town=town, render=not args.no_render,
-                   ego_blueprint=ego_cfg.get("blueprint"), bev_rig=True)
+                   ego_blueprint=ego_cfg.get("blueprint"), bev_rig=True,
+                   timeout_s=args.timeout_s,
+                   bev_sensor_tick=args.bev_sensor_tick)
     runtime = None
     writer = None
     try:
         runtime = build_scenario(env, spec)
         specs = bus_camera_specs()
-        writer = VlaLogWriter(Path(args.out), run_id, specs, record_hz=args.record_hz)
+        writer = VlaLogWriter(Path(args.out), run_id, specs, record_hz=args.record_hz,
+                              frame_tolerance=args.frame_tolerance)
 
         def on_tick(sim_ts: float) -> None:
             runtime.update(sim_ts)
