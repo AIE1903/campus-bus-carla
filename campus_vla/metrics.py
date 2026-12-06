@@ -11,6 +11,15 @@
 
 真值字段用 ``truth_`` 前缀。旧录制（``nearest_distance_m`` / ``obstacle`` /
 ``in_lane``）仍然能读，字段查找按新→旧降级，便于对比历史数据。
+
+保护性介入口径（``protection_policy``）：
+
+``watchdog`` / ``stale_observation`` / ``adapter_error`` 三类动作不是感知对危险的
+响应，却同样是 ``brake=1.0``。默认把它们**从停车间隔、误停和制动响应里剔除，
+再单独统计**（``exclude``）；这样 12 月接入延迟 0.3–3 s 的模型后，保护介入率上升
+不会把 ``stopping_clearance_m`` 和 ``false_stop_count`` 一起带偏。
+``count`` 保留旧口径（把保护帧当普通制动），只用于和旧结论对照。
+保护帧的剔除与单列是工程默认值，最终口径需 D 确认。
 """
 
 from __future__ import annotations
@@ -26,6 +35,12 @@ ALL_STATES = ("CRUISE", "BRAKE", "STOP")
 
 #: 判断「已经停住」的速度阈值（米/秒）
 STANDSTILL_MPS = 0.1
+
+#: 由保护层（watchdog／观测过期／适配器异常）触发的动作来源。
+PROTECTION_ACTION_SOURCES = ("watchdog", "stale_observation", "adapter_error")
+
+#: 保护帧的处理口径，见模块文档。
+PROTECTION_POLICIES = ("exclude", "count")
 
 #: check_expectations() 真正能校验的键。
 SUPPORTED_EXPECT_KEYS = (
@@ -66,6 +81,11 @@ def _is_hazard(rec: Record) -> bool:
         return bool(corridor) and _distance(rec) is not None
     # 旧录制没有走廊字段，退回旧口径
     return bool(rec.get("obstacle")) and bool(rec.get("in_lane", True))
+
+
+def _is_protection(rec: Record) -> bool:
+    """这一动作是否由保护层而非感知触发；旧录制没有 action_source → 否。"""
+    return rec.get("action_source") in PROTECTION_ACTION_SOURCES
 
 
 def _episodes(flags: Sequence[bool]) -> List[Tuple[int, int]]:
@@ -128,6 +148,7 @@ def compute_metrics(
     records: Iterable[Record],
     brake_distance_m: float = BRAKE_DISTANCE_M,
     route_length_m: Optional[float] = None,
+    protection_policy: str = "exclude",
 ) -> Dict[str, Any]:
     """把一次运行的逐帧记录算成一组指标。
 
@@ -135,10 +156,15 @@ def compute_metrics(
         records: 逐帧记录。
         brake_distance_m: 判定「危险开始」的距离阈值。
         route_length_m: 场景要求的任务长度；给了才算任务完成率。
+        protection_policy: 保护帧口径，``exclude``（默认）或 ``count``，见模块文档。
 
     Raises:
-        ValueError: 记录为空（宁可报错，也不要把 NaN 算进报告）。
+        ValueError: 记录为空或口径非法（宁可报错，也不要把 NaN 算进报告）。
     """
+    if protection_policy not in PROTECTION_POLICIES:
+        raise ValueError(
+            f"未知的保护帧口径 {protection_policy!r}，可选: {', '.join(PROTECTION_POLICIES)}"
+        )
     recs = list(records)
     if not recs:
         raise ValueError("记录为空，无法评估")
@@ -149,6 +175,11 @@ def compute_metrics(
     states = [str(r.get("state", "CRUISE")) for r in recs]
     dists = [_distance(r) for r in recs]
     hazards = [_is_hazard(r) for r in recs]
+    protection = [_is_protection(r) for r in recs]
+    #: 参与常规指标计算时，保护帧是否被剔除。
+    excluded = [
+        flag and protection_policy == "exclude" for flag in protection
+    ]
     speeds = [
         float(r["truth_speed_mps"]) if r.get("truth_speed_mps") is not None
         else float(r.get("speed_mps") or 0.0)
@@ -170,11 +201,20 @@ def compute_metrics(
 
     # ---- 1) 停车间隔（stopping clearance）----
     stop_eps = _episodes([s == "STOP" for s in states])
+    # 保护介入的停车单独归类：它既不是「遇障停车」，也不是「感知误停」。
+    protection_stop_eps = [
+        (begin, end) for begin, end in stop_eps
+        if any(protection[begin:end + 1])
+    ]
+    if protection_policy == "exclude":
+        hazard_stop_eps = [ep for ep in stop_eps if ep not in protection_stop_eps]
+    else:
+        hazard_stop_eps = list(stop_eps)
     true_stop_eps = [
-        ep for ep in stop_eps if _stop_had_real_hazard(hazards, ts, ep[0], ep[1])
+        ep for ep in hazard_stop_eps if _stop_had_real_hazard(hazards, ts, ep[0], ep[1])
     ]
     clearance: Optional[float] = None
-    for begin, end in (true_stop_eps or stop_eps):
+    for begin, end in (true_stop_eps or hazard_stop_eps):
         clearance = _first_distance(dists, begin, end)
         if clearance is not None:
             break
@@ -192,7 +232,11 @@ def compute_metrics(
          if hazards[i] and control_dists[i] is not None and control_dists[i] <= brake_distance_m),
         None,
     )
-    brake_idx = next((i for i in range(n) if states[i] in BRAKING_STATES), None)
+    # 保护层也可能踩刹车；用保护制动算响应延迟会把「模型超时」记成「感知反应快」。
+    brake_idx = next(
+        (i for i in range(n) if states[i] in BRAKING_STATES and not excluded[i]),
+        None,
+    )
 
     brake_latency_ms: Optional[float] = None
     if onset_idx is not None and brake_idx is not None and brake_idx >= onset_idx:
@@ -218,7 +262,7 @@ def compute_metrics(
         # 只在**制动状态**的帧上统计。否则起始发车（把初速从 5 收到 3.8）
         # 那一下也会被算成「制动减速度」，free_drive 这种无目标场景会凭空
         # 报出一个 6.89 m/s²。
-        if states[i] not in BRAKING_STATES:
+        if states[i] not in BRAKING_STATES or excluded[i]:
             continue
         j = i - 1
         while j > begin and (ts[i] - ts[j]) < window_s:
@@ -231,9 +275,29 @@ def compute_metrics(
 
     # ---- 3) 误停 ----
     false_stop_eps = [
-        ep for ep in stop_eps if not _stop_had_real_hazard(hazards, ts, ep[0], ep[1])
+        ep for ep in hazard_stop_eps if not _stop_had_real_hazard(hazards, ts, ep[0], ep[1])
     ]
     false_stop_ms = sum((ts[end] - ts[begin]) * 1000.0 for begin, end in false_stop_eps)
+
+    # ---- 3b) 保护介入（单列）----
+    protection_ms = sum(
+        (ts[end] - ts[begin]) * 1000.0 for begin, end in protection_stop_eps
+    )
+    protection_frame_count = sum(1 for flag in protection if flag)
+    protection_sources: Dict[str, int] = {}
+    for rec, flag in zip(recs, protection):
+        if flag:
+            source = str(rec.get("action_source"))
+            protection_sources[source] = protection_sources.get(source, 0) + 1
+    observation_ages = [
+        float(r["observation_age_ms"]) for r in recs
+        if r.get("observation_age_ms") is not None
+    ]
+    # 从未建立确认的 Track（单帧闪现）授权的满刹帧数：确认门控生效时应为 0。
+    unconfirmed_stop_frames = sum(
+        1 for rec, state, skip in zip(recs, states, excluded)
+        if state == "STOP" and not skip and rec.get("selected_track_established") is False
+    )
 
     # ---- 4) 碰撞 ----
     if has_collision_field:
@@ -323,7 +387,25 @@ def compute_metrics(
         "hazard_onset_distance_m": _round(dists[onset_idx]) if onset_idx is not None else None,
         "min_distance_m": _round(min_distance),
         "stop_episode_count": len(stop_eps),
+        "hazard_stop_episode_count": len(hazard_stop_eps),
         "standstill_reached": standstill_idx is not None,
+        "unconfirmed_stop_frames": unconfirmed_stop_frames,
+        # ---- 保护介入（watchdog／过期／异常）----
+        "protection_policy": protection_policy,
+        "protection_frame_count": protection_frame_count,
+        "protection_frame_ratio": (
+            _round(protection_frame_count / n, 4) if n else None
+        ),
+        "protection_stop_count": len(protection_stop_eps),
+        "protection_ms": _round(protection_ms, 1),
+        "protection_action_sources": protection_sources,
+        "observation_age_ms_mean": (
+            _round(sum(observation_ages) / len(observation_ages), 1)
+            if observation_ages else None
+        ),
+        "observation_age_ms_max": (
+            _round(max(observation_ages), 1) if observation_ages else None
+        ),
         # ---- 感知 ----
         "first_detection_distance_m": first_detection_distance,
         "perception_error_m_mean": _round(sum(perception_errors) / len(perception_errors))

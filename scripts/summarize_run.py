@@ -43,18 +43,20 @@ def main() -> int:
     print(f"run: {run_dir.name}  共 {len(records)} 帧  "
           f"时长 {records[-1]['frame_timestamp'] - records[0]['frame_timestamp']:.1f} s")
 
-    print(f"\n{'帧':>4} {'t(s)':>7} {'速度':>6} {'真值':>7} {'感知':>7} {'目标':>18} {'走廊':>5} {'状态':>7}")
+    print(f"\n{'帧':>4} {'t(s)':>7} {'速度':>6} {'真值':>7} {'感知':>7} {'目标':>18} {'走廊':>5} {'状态':>7} {'来源':>10} {'track':>5}")
     for i, rec in enumerate(records):
         if i % args.every:
             continue
         target = (rec.get("truth_target") or "-").replace("vehicle.", "").replace("walker.pedestrian.", "ped")
+        source = (rec.get("action_source") or "-")
         print(
             f"{i:>4} {rec['frame_timestamp'] - records[0]['frame_timestamp']:>7.1f} "
             f"{_fmt(rec.get('truth_speed_mps', rec.get('speed_mps'))):>6} "
             f"{_fmt(rec.get('truth_distance_m', rec.get('nearest_distance_m'))):>7} "
             f"{_fmt(rec.get('perception_distance_m')):>7} "
             f"{target:>18} "
-            f"{('Y' if rec.get('truth_in_corridor') else 'n'):>5} {rec.get('state', ''):>7}"
+            f"{('Y' if rec.get('truth_in_corridor') else 'n'):>5} {rec.get('state', ''):>7} "
+            f"{source:>10} {str(rec.get('selected_track_id') or '-'):>5}"
         )
 
     # ---- 汇总 ----
@@ -79,6 +81,16 @@ def main() -> int:
               f"最大 {max(latencies):.0f} ms")
     counts = {s: sum(1 for r in records if r.get("state") == s) for s in ("CRUISE", "BRAKE", "STOP")}
     print(f"状态帧数         : {counts}")
+    # 保护帧单列：watchdog／过期／异常造成的制动不能和感知制动混在一起看。
+    protection = [r for r in records if r.get("action_source") in
+                  ("watchdog", "stale_observation", "adapter_error")]
+    if protection:
+        sources = {}
+        for rec in protection:
+            sources[rec["action_source"]] = sources.get(rec["action_source"], 0) + 1
+        print(f"保护介入帧       : {len(protection)} / {len(records)}  明细 {sources}")
+    if any(r.get("near_recheck") for r in records):
+        print(f"低速复查帧       : {sum(1 for r in records if r.get('near_recheck'))}")
 
     last = records[-1]
     print(f"末帧             : 速度 {_fmt(last.get('speed_mps'))} m/s  "
