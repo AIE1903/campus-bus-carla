@@ -125,7 +125,9 @@ def attach_six_cameras(
     base_bp = blueprints.find(sensor_blueprint)
     attached: Dict[str, Any] = {}
     for mount in mounts:
-        bp = base_bp
+        # 每路取一份 blueprint：CARLA 的 blueprint 是共享对象，循环里复用同一个再反复
+        # set_attribute，在 0.9.16 上实测会让客户端崩（0xC0000409）。逐路重取最稳。
+        bp = blueprints.find(sensor_blueprint)
         bp.set_attribute("image_size_x", str(mount.width))
         bp.set_attribute("image_size_y", str(mount.height))
         bp.set_attribute("fov", str(mount.fov_deg))

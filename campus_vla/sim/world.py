@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from ..bev.contracts import CameraFrame, EgoPose
+from ..bev.history import CameraHistory
 from ..bev.rig import (
     assemble_multi_camera_frame,
     missing_camera_ids,
@@ -126,6 +127,9 @@ class CarlaEnv:
         self._bev_specs: Dict[str, Any] = {}
         #: 每个相机"最新一帧"的 CameraFrame（含身份与图像）
         self._bev_latest: Dict[str, Any] = {}
+        #: 每路最近若干帧的环形缓冲。`_bev_latest` 只够融合用；录制要能回看 1–2 帧
+        #: 才能凑齐"同一 CARLA 帧的六路"（各路到达延迟不同步）。
+        self._bev_history: Any = None
         self._collision_sensor = None
         #: 本 env 自己 spawn 的障碍物（行人、目标车），距离计算必须算进去
         self._obstacles: list[Any] = []
@@ -364,6 +368,8 @@ class CarlaEnv:
             camera.listen(self._make_bev_callback(spec))
             self._bev_cameras[spec.camera_id] = camera
             self._bev_specs[spec.camera_id] = spec
+        # 历史环容量 8：相机延迟实测 1–2 帧，8 足以覆盖抖动
+        self._bev_history = CameraHistory(tuple(self._bev_specs.values()), max_frames=8)
 
     def _make_bev_callback(self, spec: Any):
         """每个相机一个回调，闭包绑定自己的 camera_id——否则分不清是谁的图。"""
@@ -372,15 +378,38 @@ class CarlaEnv:
             image.convert(self._carla.ColorConverter.Raw)
             raw = np.frombuffer(image.raw_data, dtype=np.uint8)
             bgra = raw.reshape((image.height, image.width, 4))
-            self._bev_latest[spec.camera_id] = CameraFrame(
+            frame = CameraFrame(
                 camera_id=spec.camera_id,
                 sensor_frame=int(image.frame),
-                sim_timestamp=float(image.timestamp.elapsed_seconds),
+                # CARLA 0.9.16 的 image.timestamp 可能是普通 float（老 API 是 Timestamp），
+                # 这里与 ego_state 的写法保持一致，两种都吃
+                sim_timestamp=float(getattr(image.timestamp, "elapsed_seconds", image.timestamp)),
                 config_version=spec.config_version,
                 image=bgra[:, :, :3][:, :, ::-1].copy(),
             )
+            self._bev_latest[spec.camera_id] = frame
+            if self._bev_history is not None:
+                self._bev_history.push(frame)
 
         return _on_bev_image
+
+    def multi_camera_frame_at(self, target_frame: int, target_timestamp: float) -> Any:
+        """按 CARLA 帧号**精确**组装六路（录制用）。
+
+        与 ``multi_camera_frame()`` 的区别：那个用"每路最新帧"，够融合用；
+        这个允许回看历史，凑"同一帧的六路"，凑不齐时 ``result.complete`` 为 False。
+
+        返回 ``bev.sync.SyncResult``（含 ``excluded`` 原因），不抛错 —— 录制端要统计丢帧原因。
+        """
+        if self._bev_history is None:
+            raise RuntimeError("未启用 bev_rig：需要 CarlaEnv(bev_rig=True)")
+        return self._bev_history.select(target_frame, target_timestamp)
+
+    def assemblable_frames(self) -> list:
+        """当前缓冲里**能凑齐六路**的帧号（升序）。录制端按它逐个取。"""
+        if self._bev_history is None:
+            return []
+        return self._bev_history.complete_frame_ids()
 
     def multi_camera_frame(self) -> Any:
         """本 tick 的六路候选帧组。未启用六路时抛错，避免静默拿到空帧。"""
@@ -458,7 +487,8 @@ class CarlaEnv:
     @property
     def world_time(self) -> float:
         """CARLA 仿真时间（秒）。所有对齐都用它，不用 time.time()。"""
-        return float(self.world.get_snapshot().timestamp.elapsed_seconds)
+        ts = self.world.get_snapshot().timestamp
+        return float(getattr(ts, "elapsed_seconds", ts))
 
     @property
     def speed_mps(self) -> float:

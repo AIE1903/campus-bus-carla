@@ -10,6 +10,7 @@ from .contracts import (
     MultiCameraFrame,
 )
 from .fusion import BevFusionEngine, BevObject, BevResult
+from .history import CameraHistory
 from .geometry import (
     camera_ground_to_vehicle,
     project_vehicle_ground_point,
@@ -24,6 +25,7 @@ __all__ = [
     "BevResult",
     "BevRuntime",
     "CAMERA_LAYOUT",
+    "CameraHistory",
     "CameraFrame",
     "CameraSpec",
     "DEFAULT_CAMERA_IDS",
