@@ -24,17 +24,30 @@ ROUTE_PARSERS = [
     "Bench2Drive/bench2drive/scenario_runner/srunner/tools/scenario_parser.py",
 ]
 
+#: mmcv 补丁用的前缀。mmcv 有两种来源：仓库里的 `third_party/mmcv-1.7.2`（editable 安装，
+#: Linux 常用），或 `pip install mmcv==1.7.2` 装进 site-packages（Windows 上更省事）。
+#: 用 `--mmcv-dir` 指定后者时，下面所有以该前缀开头的补丁会改到那个目录去。
+MMCV_PREFIX = "third_party/mmcv-1.7.2/"
+
 # ---------------------------------------------------------------- 补丁定义
 PATCHES = []
 
+#: 需要**新建**的文件（不是替换既有文本）。同样幂等：已存在且内容一致就跳过。
+NEW_FILES = []
 
-def patch(name, file, original, patched, why):
+
+def new_file(name, file, content, why):
+    NEW_FILES.append(dict(name=name, file=file, content=content, why=why))
+
+
+def patch(name, file, original, patched, why, replace_all=False):
     """marker 用来判「是否已应用」：只看 patched 整体是否还在会被上下文变化骗到，
     所以从 patched 里抽一小段独一无二的标记串。"""
     idx = patched.find("NOTE(vla-patch):")
     marker = patched[idx:idx + 45] if idx >= 0 else patched[:45]
     PATCHES.append(dict(name=name, file=file, original=original,
-                        patched=patched, why=why, marker=marker))
+                        patched=patched, why=why, marker=marker,
+                        replace_all=replace_all))
 
 
 # 1. py3.9 兼容：Element.getchildren() 在 3.9 被移除，官方代码里还有 3 处
@@ -299,25 +312,186 @@ patch(
     "MultiheadFlashAttention 构造 FlashMHA 时写死 device='cuda'，非 CUDA 环境无法实例化。",
 )
 
-# 自定义算子 deformable_aggregation：**不需要写代码**。上游 blocks.py 自带一条
-# 纯 torch 分支（feature_sampling + multi_view_level_fusion），由 config 的这个开关
-# 选择；构造函数默认就是 False，只是官方 config 把它打开成了 True。
+# VLM 主干用 `attn_implementation='flex'`（torch flex_attention）。它要求设备支持，
+# 在不支持的设备上会退到 transformers 的 flash-attention 路径并报
+# 「Could not find the currently requested flash attention implementation」。
+# 改成 sdpa：CPU/CUDA 都能跑，且与本项目「不需要 flash-attn」的取向一致。
 patch(
-    "config-torch-deform-attn",
+    "config-attn-sdpa",
     "Bench2Drive/projects/configs/unidrivevla_b2d_stage2_unified_2b.py",
-    "use_deformable_func = True\n",
-    "# NOTE(vla-patch): 置 False 改走上游自带的纯 torch 分支（feature_sampling +\n"
-    "# multi_view_level_fusion），免掉 deformable_aggregation 的 CUDA 扩展编译。\n"
-    "# 代价：与 CUDA kernel 不逐位一致（grid_sample 的边界语义略不同），结果要按\n"
-    "# 「非算子路径」标注，不能与官方数字直接比。\n"
-    "use_deformable_func = False\n",
-    "官方 config 打开 True 后必须有 deformable_aggregation CUDA 扩展；置 False 走上游自带纯 torch 路径。",
+    "        attn_implementation='flex',",
+    "        # NOTE(vla-patch): flex_attention 在部分设备不可用；改用 sdpa（等价 attention）\n"
+    "        attn_implementation='sdpa',",
+    "VLM 主干 attn_implementation='flex' 在不支持的设备上会要求 flash-attn；改 sdpa。",
+)
+
+# ops/__init__.py 无条件调 torch.cuda.get_device_name(0) 来选 A800 分支；
+# 在 CPU-only 的 torch 上直接 AssertionError。加个保护，CPU 上走通用实现。
+patch(
+    "ops-cuda-guard",
+    "Bench2Drive/projects/mmdet3d_plugin/ops/__init__.py",
+    "    device_name = torch.cuda.get_device_name(0)",
+    "    # NOTE(vla-patch): CPU 上没有 cuda，别在这里崩\n"
+    "    try:\n"
+    "        device_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else \"\"\n"
+    "    except Exception:\n"
+    "        device_name = \"\"",
+    "ops/__init__.py 无条件访问 cuda 设备名；CPU-only 环境会崩。",
+)
+
+# 视觉塔与语言模型在推理路径上被**写死**成 flash_attention_2（不是配置项）。
+# 没有 flash-attn 时 transformers 会在 lazy import 处直接抛错。改成 sdpa。
+patch(
+    "vlm-attn-sdpa-visual",
+    "Bench2Drive/projects/mmdet3d_plugin/models/vla/qwenvl3_vla_planning_head.py",
+    '        self.qwen3_vl_with_expert.qwen3_vl.visual.config._attn_implementation = "flash_attention_2"',
+    '        # NOTE(vla-patch): 无 flash-attn 时用 sdpa\n'
+    '        self.qwen3_vl_with_expert.qwen3_vl.visual.config._attn_implementation = "sdpa"',
+    "视觉塔写死 flash_attention_2；没有 flash-attn 会抛错，改 sdpa。",
+    replace_all=True,
+)
+
+patch(
+    "vlm-attn-sdpa-language",
+    "Bench2Drive/projects/mmdet3d_plugin/models/vla/qwenvl3_vla_planning_head.py",
+    '        self.qwen3_vl_with_expert.qwen3_vl.language_model.config._attn_implementation = "flash_attention_2"',
+    '        # NOTE(vla-patch): 同上\n'
+    '        self.qwen3_vl_with_expert.qwen3_vl.language_model.config._attn_implementation = "sdpa"',
+    "语言模型写死 flash_attention_2；同上看，改 sdpa。",
+    replace_all=True,
+)
+
+# deformable_aggregation：**config 保持 True**。
+# 原本打算置 False 走上游自带的纯 torch 分支，实测发现那条路是死代码：
+# `prepare_for_deformable_aggregation()` 把特征整理成 DAF 布局后传下去，而
+# `feature_sampling` 期待 5D 逐层特征，两者形状不兼容（实测 grid_sample 直接报 batch 不匹配）。
+# 所以改为：保持 True，由 `daf-ext-stub` 提供**纯 torch 的 forward 实现**（见 patches/files/）。
+
+# ---------------------------------------------------------------- 免编译：两处空壳
+# 上游有两个「导入期就要编译产物」的地方，与用不用算子无关：
+#   1) mmcv.ops —— mmdet 的 core/bbox/samplers 会 `from mmcv.ops import nms_match`，
+#      mmcv.ops 在 import 期 load_ext('_ext', [...]) 并 assert 符号存在；
+#   2) projects/mmdet3d_plugin/ops —— ops/__init__.py 导入期就拉 deformable_aggregation_ext，
+#      而 models/ego/instance_bank.py 要 `from ...ops import feature_maps_format`。
+# 两个空壳都只做一件事：让导入通过，真被调用时抛错指名道姓。
+# 内容放在 patches/files/ 下单独存放，避免在 Python 源码里嵌长字符串（引号会被玩坏）。
+FILES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "files")
+
+
+def _stub(name):
+    with open(os.path.join(FILES_DIR, name), encoding="utf-8") as f:
+        return f.read()
+
+
+new_file(
+    "mmcv-ext-stub",
+    "third_party/mmcv-1.7.2/mmcv/_ext.py",
+    _stub("mmcv_ext_stub.py"),
+    "没有 CUDA 扩展时 mmcv.ops 无法 import（mmdet 会连带失败）；给个只报错的空壳。",
+)
+
+# mmcv.parallel 在**导入期**硬 import deepspeed（两个模块）。deepspeed 在 Windows 上
+# 要编译，且推理完全用不到 —— 改成可选，缺它时给个占位类，别让 import 炸掉。
+patch(
+    "mmcv-deepspeed-optional",
+    "third_party/mmcv-1.7.2/mmcv/parallel/__init__.py",
+    """from .deepspeed_parallel import MMDeepSpeedEngine
+from .deepspeed_inference import MMDeepSpeedInferenceEngine
+""",
+    """# NOTE(vla-patch): deepspeed 改成可选依赖。mmcv.parallel 在导入期就 import 它，
+# 而 Windows 上装 deepspeed 要编译；推理路径根本用不到这两种 engine。
+try:
+    from .deepspeed_parallel import MMDeepSpeedEngine
+    from .deepspeed_inference import MMDeepSpeedInferenceEngine
+except ImportError:  # pragma: no cover - 只在没装 deepspeed 时走到
+    class _UnavailableEngine:
+        def __init__(self, *args, **kwargs):
+            raise RuntimeError("未安装 deepspeed：本项目的推理路径不需要它")
+
+    MMDeepSpeedEngine = MMDeepSpeedInferenceEngine = _UnavailableEngine
+""",
+    "mmcv.parallel 导入期硬依赖 deepspeed；Windows 上装不了，推理也用不到，改成可选。",
+)
+
+# mmcv 还有三处在模块级 import deepspeed（都在训练路径上，推理用不到）。
+# Windows 装 deepspeed 要编译，所以统一改成可选；缺它时给 None，用到才报错。
+patch(
+    "mmcv-deepspeed-opt-checkpoint",
+    "third_party/mmcv-1.7.2/mmcv/runner/checkpoint.py",
+    """from typing import Callable, Dict, List, Optional, Tuple, Union
+import deepspeed
+""",
+    """from typing import Callable, Dict, List, Optional, Tuple, Union
+# NOTE(vla-patch): deepspeed 可选（只在 deepspeed checkpoint 相关路径用到）
+try:
+    import deepspeed
+except ImportError:  # pragma: no cover
+    deepspeed = None
+""",
+    "checkpoint.py 模块级 import deepspeed；训练才用得到，推理不需要。",
+)
+
+patch(
+    "mmcv-deepspeed-opt-baserunner",
+    "third_party/mmcv-1.7.2/mmcv/runner/base_runner.py",
+    """import deepspeed
+from deepspeed.runtime.zero.stage_1_and_2 import DeepSpeedZeroOptimizer as ZeROOptimizer
+from deepspeed.runtime.zero.stage3 import DeepSpeedZeroOptimizer_Stage3 as ZeROOptimizerStage3
+""",
+    """# NOTE(vla-patch): 同上，deepspeed 改可选；下面的 ZeRO 优化器只在训练时用
+try:
+    import deepspeed
+    from deepspeed.runtime.zero.stage_1_and_2 import (
+        DeepSpeedZeroOptimizer as ZeROOptimizer,
+    )
+    from deepspeed.runtime.zero.stage3 import (
+        DeepSpeedZeroOptimizer_Stage3 as ZeROOptimizerStage3,
+    )
+except ImportError:  # pragma: no cover
+    deepspeed = None
+    ZeROOptimizer = ZeROOptimizerStage3 = None
+""",
+    "base_runner.py 模块级 import deepspeed 及其 ZeRO 优化器；训练才用得到。",
+)
+
+patch(
+    "mmcv-deepspeed-opt-optimizer-hook",
+    "third_party/mmcv-1.7.2/mmcv/runner/hooks/optimizer.py",
+    """from torch.nn.utils import clip_grad
+import deepspeed
+""",
+    """from torch.nn.utils import clip_grad
+# NOTE(vla-patch): 同 deepspeed 可选
+try:
+    import deepspeed
+except ImportError:  # pragma: no cover
+    deepspeed = None
+""",
+    "hooks/optimizer.py 模块级 import deepspeed；训练才用得到。",
+)
+
+new_file(
+    "daf-ext-stub",
+    "Bench2Drive/projects/mmdet3d_plugin/ops/deformable_aggregation_ext.py",
+    _stub("daf_ext_stub.py"),
+    "ops 包导入期就要编译扩展；空壳保证 import 通过、真调用时报错。",
 )
 
 
 # ---------------------------------------------------------------- 执行
+#: `--mmcv-dir` 指定的 mmcv 安装目录（含 mmcv 这个包的父目录）；None 表示用仓库内的源码。
+MMCV_DIR = None
+
+
+def resolve_path(repo, rel):
+    """把补丁里的相对路径解析成实际路径；mmcv 前缀可按 --mmcv-dir 重定向。"""
+    if MMCV_DIR and rel.startswith(MMCV_PREFIX):
+        return os.path.join(MMCV_DIR, rel[len(MMCV_PREFIX):])
+    return os.path.join(repo, rel)
+
+
 def apply_one(repo, p, revert=False):
-    path = os.path.join(repo, p["file"])
+    path = resolve_path(repo, p["file"])
     if not os.path.exists(path):
         return "MISSING", path
     with open(path, encoding="utf-8") as f:
@@ -327,16 +501,40 @@ def apply_one(repo, p, revert=False):
             return "ALREADY", path
         if p["patched"] not in text:
             return "NOANCHOR", path
+        # str.replace 的 count 传 -1 才是"全部"；传 0 是"一个都不换"
+        cnt = -1 if p.get("replace_all") else 1
         with open(path, "w", encoding="utf-8") as f:
-            f.write(text.replace(p["patched"], p["original"], 1))
+            f.write(text.replace(p["patched"], p["original"], cnt))
         return "REVERTED", path
 
     if p["marker"] in text:
         return "ALREADY", path
     if p["original"] not in text:
         return "NOANCHOR", path
+    cnt = -1 if p.get("replace_all") else 1
     with open(path, "w", encoding="utf-8") as f:
-        f.write(text.replace(p["original"], p["patched"], 1))
+        f.write(text.replace(p["original"], p["patched"], cnt))
+    return "APPLIED", path
+
+
+def apply_new_file(repo, item, revert=False):
+    path = resolve_path(repo, item["file"])
+    if revert:
+        if os.path.exists(path):
+            os.remove(path)
+            return "REVERTED", path
+        return "ALREADY", path
+    if os.path.exists(path):
+        # 内容变了就更新（便于迭代实现），一致才算 ALREADY
+        with open(path, encoding="utf-8") as f:
+            if f.read() == item["content"]:
+                return "ALREADY", path
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(item["content"])
+        return "UPDATED", path
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(item["content"])
     return "APPLIED", path
 
 
@@ -345,20 +543,41 @@ def main():
     ap.add_argument("--repo", default=os.environ.get("VLA_REPO", "/opt/vla/unidrivevla"))
     ap.add_argument("--revert", action="store_true")
     ap.add_argument("--list", action="store_true")
+    ap.add_argument("--mmcv-dir", default=None,
+                    help="mmcv 装在别处时（如 pip 安装的 site-packages）指定其父目录")
     args = ap.parse_args()
+
+    global MMCV_DIR
+    MMCV_DIR = args.mmcv_dir
 
     if args.list:
         for p in PATCHES:
             print(f"{p['name']:28s} {p['file']}")
             print(f"    {p['why']}")
+        for item in NEW_FILES:
+            print(f"{item['name']:28s} {item['file']}  [新建]")
+            print(f"    {item['why']}")
         return 0
 
     counts = {}
+    for item in NEW_FILES:
+        status, path = apply_new_file(args.repo, item, args.revert)
+        counts[status] = counts.get(status, 0) + 1
+        flag = {"APPLIED": "+", "UPDATED": "~", "ALREADY": "=", "REVERTED": "-", "NOANCHOR": "?", "MISSING": "!"}[status]
+        try:
+            shown = os.path.relpath(path, args.repo)
+        except ValueError:  # Windows 上跨盘符
+            shown = path
+        print(f"  [{flag}] {item['name']:28s} {shown}")
     for p in PATCHES:
         status, path = apply_one(args.repo, p, args.revert)
         counts[status] = counts.get(status, 0) + 1
-        flag = {"APPLIED": "+", "ALREADY": "=", "REVERTED": "-", "NOANCHOR": "?", "MISSING": "!"}[status]
-        print(f"  [{flag}] {p['name']:28s} {os.path.relpath(path, args.repo)}")
+        flag = {"APPLIED": "+", "UPDATED": "~", "ALREADY": "=", "REVERTED": "-", "NOANCHOR": "?", "MISSING": "!"}[status]
+        try:
+            shown = os.path.relpath(path, args.repo)
+        except ValueError:  # Windows 上跨盘符
+            shown = path
+        print(f"  [{flag}] {p['name']:28s} {shown}")
 
     print()
     print("  ".join(f"{k}={v}" for k, v in sorted(counts.items())))
