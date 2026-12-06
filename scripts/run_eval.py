@@ -45,6 +45,14 @@ PERCEPTION_ROWS = (
     ("missed_hazard_frames", "漏检帧数", "帧"),
 )
 
+#: 保护层（watchdog／观测过期／适配器异常）介入，默认不计入上面的指标
+PROTECTION_ROWS = (
+    ("protection_stop_count", "保护介入停车", "次"),
+    ("protection_frame_ratio", "保护帧占比", ""),
+    ("observation_age_ms_max", "最大观测年龄", "ms"),
+    ("unconfirmed_stop_frames", "单帧闪现满刹", "帧"),
+)
+
 #: 数据质量
 QUALITY_ROWS = (
     ("frame_count", "帧数", "帧"),
@@ -90,6 +98,12 @@ def main() -> int:
     parser.add_argument("run_dir", nargs="?", default=None, help="不给则评估最新一次")
     parser.add_argument("--scenario", default=None, help="覆盖 meta.json 里的场景名")
     parser.add_argument("--out", default=None, help="把结果写成 json")
+    parser.add_argument(
+        "--protection-policy",
+        choices=metrics.PROTECTION_POLICIES,
+        default="exclude",
+        help="保护帧口径：exclude 剔除并单列（默认），count 与旧口径一致",
+    )
     args = parser.parse_args()
 
     run_dir = Path(args.run_dir) if args.run_dir else latest_run()
@@ -108,6 +122,7 @@ def main() -> int:
     result = metrics.compute_metrics(
         load_records(run_dir),
         route_length_m=float(route_length) if route_length else None,
+        protection_policy=args.protection_policy,
     )
     summary_file = run_dir / "summary.json"
     if (spec or {}).get("measure_recovery") and summary_file.is_file():
@@ -119,9 +134,12 @@ def main() -> int:
     print(f"scenario  : {scenario_name}")
     print(f"map       : {meta.get('map', '-')}    adapter: {meta.get('adapter', '-')}")
     print(f"data_src  : {result['data_source']}  (collision: {result['collision_source']})")
+    print(f"protection: {result['protection_policy']}")
     _print_rows("核心指标", REPORT_ROWS, result)
     _print_rows("任务完成", COMPLETION_ROWS, result)
     _print_rows("感知", PERCEPTION_ROWS, result)
+    if result["protection_frame_count"]:
+        _print_rows("保护介入（已单列）", PROTECTION_ROWS, result)
     _print_rows("数据质量", QUALITY_ROWS, result)
 
     if checks:

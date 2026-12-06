@@ -4,7 +4,7 @@
     python scripts/run_demo.py --scenario straight_static --adapter yolo_rule --duration 40
     python scripts/run_demo.py --scenario free_drive --adapter mock --duration 40
     python scripts/run_demo.py --scenario pedestrian_crossing --adapter yolo_rule --duration 45
-    python scripts/run_demo.py --scenario obstacle_off_lane --adapter yolo_rule --duration 40
+    python scripts/run_demo.py --scenario straight_static --adapter yolo_rule --record-inference-images
 """
 
 from __future__ import annotations
@@ -22,7 +22,16 @@ from campus_vla import scenarios  # noqa: E402
 from campus_vla.agent.loop import AgentLoop  # noqa: E402
 from campus_vla.config import CARLA_PORT  # noqa: E402
 from campus_vla.recorder import Recorder  # noqa: E402
+from campus_vla.run_info import git_state  # noqa: E402
 from campus_vla.vla.registry import available, build  # noqa: E402
+
+
+def _adapter_config(adapter) -> object:
+    """优先用 describe()：影响决策的构造参数必须进 meta，否则 run 无法复现。"""
+    describe = getattr(adapter, "describe", None)
+    if callable(describe):
+        return describe()
+    return getattr(adapter, "config", None)
 
 
 def main() -> int:
@@ -38,6 +47,12 @@ def main() -> int:
                         help="指定 OpenDRIVE 道路、车道及其沿道路的位置（米）")
     parser.add_argument("--no-render", action="store_true",
                         help="关渲染（集群 headless 批跑用；相机数据仍然出）")
+    parser.add_argument("--max-inference-s", type=float, default=5.0,
+                        help="单次在飞推理的墙钟超时，超时后制动并丢弃迟到结果")
+    parser.add_argument("--max-observation-age-s", type=float, default=1.0,
+                        help="实际动作及推理完成时允许的来源观测年龄（仿真秒）")
+    parser.add_argument("--record-inference-images", action="store_true",
+                        help="无损保存每次推理输入，供 scripts/replay_decisions.py 重放")
     args = parser.parse_args()
     ego_waypoint = None
     if args.spawn_waypoint:
@@ -53,9 +68,8 @@ def main() -> int:
     ego_cfg = spec.get("ego") or {}
     town = args.town or spec.get("town")
 
-    # CARLA 延迟导入：没装也能看到 --help
-    from campus_vla.sim.scenario import build as build_scenario  # noqa: E402
-    from campus_vla.sim.world import CarlaEnv  # noqa: E402
+    from campus_vla.sim.scenario import build as build_scenario
+    from campus_vla.sim.world import CarlaEnv
 
     adapter = build(args.adapter)
     env = CarlaEnv(
@@ -69,22 +83,39 @@ def main() -> int:
     runtime = None
     try:
         runtime = build_scenario(env, spec)
-
         meta = {
             "adapter": args.adapter,
+            "adapter_class": f"{type(adapter).__module__}.{type(adapter).__name__}",
+            "adapter_config": _adapter_config(adapter),
+            **git_state(),
+            "python_version": sys.version.split()[0],
             "town": town,
             "map": env.world.get_map().name,
             "route_length_m": runtime.route_length_m,
             "duration_s": args.duration,
             "carla_server_version": env.client.get_server_version(),
             "carla_client_version": env.client.get_client_version(),
+            "max_inference_s": args.max_inference_s,
+            "max_observation_age_s": args.max_observation_age_s,
         }
         if ego_waypoint is not None:
             meta["spawn_waypoint"] = dict(zip(("road_id", "lane_id", "s_m"), ego_waypoint))
         if runtime.traffic is not None:
             meta["traffic_actors_spawned"] = runtime.traffic.actor_count
-        with Recorder(run_id=args.run_id, scenario=args.scenario, meta=meta) as recorder:
-            loop = AgentLoop(env, adapter, recorder=recorder, on_tick=runtime.update)
+        with Recorder(
+            run_id=args.run_id,
+            scenario=args.scenario,
+            meta=meta,
+            record_inference_images=args.record_inference_images,
+        ) as recorder:
+            loop = AgentLoop(
+                env,
+                adapter,
+                recorder=recorder,
+                max_inference_s=args.max_inference_s,
+                max_observation_age_s=args.max_observation_age_s,
+                on_tick=runtime.update,
+            )
             stats = loop.run(args.duration, stop_when=lambda: runtime.completed)
 
         stats.update({
@@ -94,19 +125,25 @@ def main() -> int:
             "route_length_m": runtime.route_length_m,
             "completed": runtime.completed,
             "interaction": runtime.interaction_metrics,
+            # 图像异步线程：丢图数量必须进 summary，否则“每次推理都有输入图”的重放前提会静默失效。
+            "image_writer": recorder.image_stats,
         })
         (recorder.dir / "summary.json").write_text(
             json.dumps(stats, ensure_ascii=False, indent=2), encoding="utf-8"
         )
-
         print(json.dumps(stats, ensure_ascii=False, indent=2))
         print(f"\n产物目录: {recorder.dir}")
+        dropped = stats["image_writer"]["dropped"]
+        if dropped:
+            print(
+                f"警告: {dropped} 张图像因写盘队列满被丢弃；"
+                "本次记录的图像不完整，决策重放只能覆盖已落盘的部分"
+            )
         print(f"下一步:   python scripts/run_eval.py {recorder.dir}")
-        # 立刻刷出去：动态交通场景在 DLL 卸载阶段会原生崩溃（CARLA TM 的老问题），
-        # 缓冲里的输出会跟着一起没掉。工作已经做完了，别让结果陪葬。
+        if args.record_inference_images:
+            print(f"决策重放: python scripts/replay_decisions.py {recorder.dir}")
         sys.stdout.flush()
     finally:
-        # 先收场景（含 Traffic Manager 的 NPC），再收 env 自己的 actor
         if runtime is not None:
             runtime.close()
         env.close()
@@ -116,10 +153,6 @@ def main() -> int:
 
 if __name__ == "__main__":
     code = main()
-    # ★ CARLA 的 Traffic Manager 客户端对象在**解释器退出**时会原生崩溃
-    #   （0xC0000409），跟我们的代码无关：所有工作都已经做完了，只是析构那一
-    #   下炸掉，顺带把 stdout 缓冲里的结果也吞了。
-    #   所以这里先手动 flush，再 os._exit 跳过解释器收尾。
     sys.stdout.flush()
     sys.stderr.flush()
     os._exit(code)

@@ -17,10 +17,17 @@ from __future__ import annotations
 import math
 import queue
 from dataclasses import dataclass
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
+from ..bev.contracts import CameraFrame, EgoPose
+from ..bev.rig import (
+    assemble_multi_camera_frame,
+    missing_camera_ids,
+    placeholder_specs,
+    validate_rig,
+)
 from ..config import (
     CAMERA_BACK_FROM_FRONT_M,
     CAMERA_FOV,
@@ -84,6 +91,8 @@ class CarlaEnv:
         ego_blueprint: Optional[str] = None,
         timeout_s: float = CARLA_TIMEOUT_S,
         ego_waypoint: Optional[Tuple[int, int, float]] = None,
+        bev_rig: bool = False,
+        bev_specs: Optional[Any] = None,
     ) -> None:
         import carla  # 延迟导入，见模块 docstring
 
@@ -107,6 +116,12 @@ class CarlaEnv:
         self._collided = False
         self._ego = None
         self._camera = None
+        #: 六路环视（BEV）相机；默认空，只有 bev_rig=True 才会有内容
+        self._bev_specs_input = bev_specs
+        self._bev_cameras: Dict[str, Any] = {}
+        self._bev_specs: Dict[str, Any] = {}
+        #: 每个相机"最新一帧"的 CameraFrame（含身份与图像）
+        self._bev_latest: Dict[str, Any] = {}
         self._collision_sensor = None
         #: 本 env 自己 spawn 的障碍物（行人、目标车），距离计算必须算进去
         self._obstacles: list[Any] = []
@@ -124,6 +139,8 @@ class CarlaEnv:
         self._cleanup_stale_actors()
         self._spawn_ego(ego_blueprint, spawn_transform)
         self._attach_camera()
+        if bev_rig:
+            self._attach_bev_cameras()
         self._attach_collision_sensor()
 
         # 第一帧不计分：让传感器先出一次数据，避免首帧拿空图
@@ -284,6 +301,90 @@ class CarlaEnv:
         )
         self._camera = self.world.spawn_actor(bp, transform, attach_to=self._ego)
         self._camera.listen(self._on_image)
+
+    def _attach_bev_cameras(self) -> None:
+        """按给定配置（默认占位）spawn 六路环视相机。
+
+        这一层只负责**采集与身份**：给每个相机保留它是谁、第几帧、什么时刻。
+        同帧筛选在 ``bev.sync``，融合在 ``bev.fusion``——这里不补帧、不猜帧，
+        补出来的帧会让"实际覆盖"这个结论失去意义。
+        """
+        carla = self._carla
+        specs = validate_rig(self._bev_specs_input or placeholder_specs())
+        bps = self.world.get_blueprint_library()
+        for spec in specs:
+            bp = bps.find("sensor.camera.rgb")
+            bp.set_attribute("image_size_x", str(spec.width))
+            bp.set_attribute("image_size_y", str(spec.height))
+            bp.set_attribute("fov", str(spec.fov_deg))
+            bp.set_attribute("sensor_tick", "0.0")  # 每个仿真步都出图
+            transform = carla.Transform(
+                carla.Location(x=spec.x_m, y=spec.y_m, z=spec.z_m),
+                carla.Rotation(
+                    roll=spec.roll_deg, pitch=spec.pitch_deg, yaw=spec.yaw_deg
+                ),
+            )
+            camera = self.world.spawn_actor(bp, transform, attach_to=self._ego)
+            camera.listen(self._make_bev_callback(spec))
+            self._bev_cameras[spec.camera_id] = camera
+            self._bev_specs[spec.camera_id] = spec
+
+    def _make_bev_callback(self, spec: Any):
+        """每个相机一个回调，闭包绑定自己的 camera_id——否则分不清是谁的图。"""
+
+        def _on_bev_image(image: Any) -> None:
+            image.convert(self._carla.ColorConverter.Raw)
+            raw = np.frombuffer(image.raw_data, dtype=np.uint8)
+            bgra = raw.reshape((image.height, image.width, 4))
+            self._bev_latest[spec.camera_id] = CameraFrame(
+                camera_id=spec.camera_id,
+                sensor_frame=int(image.frame),
+                sim_timestamp=float(image.timestamp.elapsed_seconds),
+                config_version=spec.config_version,
+                image=bgra[:, :, :3][:, :, ::-1].copy(),
+            )
+
+        return _on_bev_image
+
+    def multi_camera_frame(self) -> Any:
+        """本 tick 的六路候选帧组。未启用六路时抛错，避免静默拿到空帧。"""
+        if not self._bev_cameras:
+            raise RuntimeError("未启用 bev_rig：需要 CarlaEnv(bev_rig=True)")
+        return assemble_multi_camera_frame(
+            target_frame=int(self.world.get_snapshot().frame),
+            sim_timestamp=self.world_time,
+            captured=dict(self._bev_latest),
+            ego_pose=self.ego_pose(),
+        )
+
+    def ego_pose(self) -> EgoPose:
+        """自车位姿。和障碍物真值分开：位姿是传感器伙伴，真值只用于评估。"""
+        transform = self._ego.get_transform()
+        rotation = transform.rotation
+        return EgoPose(
+            sensor_frame=int(self.world.get_snapshot().frame),
+            sim_timestamp=self.world_time,
+            x_m=float(transform.location.x),
+            y_m=float(transform.location.y),
+            z_m=float(transform.location.z),
+            roll_deg=float(rotation.roll),
+            pitch_deg=float(rotation.pitch),
+            yaw_deg=float(rotation.yaw),
+        )
+
+    def bev_capture_report(self) -> Dict[str, Any]:
+        """给记录用：本帧哪些相机有画面、哪些缺。
+
+        缺帧必须写进记录——不然"没检出目标"和"压根没图"会被混为一谈。
+        """
+        return {
+            "enabled": bool(self._bev_cameras),
+            "captured": sorted(self._bev_latest),
+            "missing": list(missing_camera_ids(self._bev_latest)),
+            "config_versions": sorted(
+                {spec.config_version for spec in self._bev_specs.values()}
+            ),
+        }
 
     def _attach_collision_sensor(self) -> None:
         carla = self._carla
@@ -584,13 +685,21 @@ class CarlaEnv:
     # ------------------------------------------------------------ 清理
 
     def close(self) -> None:
-        for actor in [*self._obstacles, self._camera, self._collision_sensor, self._ego]:
+        for actor in [
+            *self._obstacles,
+            *self._bev_cameras.values(),
+            self._camera,
+            self._collision_sensor,
+            self._ego,
+        ]:
             if actor is not None:
                 try:
                     actor.destroy()
                 except RuntimeError:
                     pass
         self._obstacles.clear()
+        self._bev_cameras.clear()
+        self._bev_latest.clear()
         self._camera = self._collision_sensor = self._ego = None
 
         if self.world is not None:
