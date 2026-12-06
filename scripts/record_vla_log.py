@@ -37,12 +37,14 @@ class VlaLogWriter:
     """把"能凑齐六路"的帧写成录制包。写盘在后台线程，队列满计数丢弃。"""
 
     def __init__(self, out_dir: Path, run_id: str, camera_specs: Any,
-                 record_hz: float = 10.0, queue_size: int = 32) -> None:
+                 record_hz: float = 10.0, queue_size: int = 32,
+                 frame_tolerance: int = 1) -> None:
         self.dir = Path(out_dir) / run_id
         self.images_dir = self.dir / "images"
         self.images_dir.mkdir(parents=True, exist_ok=True)
         self._frames_fp = open(self.dir / "frames.jsonl", "w", encoding="utf-8")
         self._record_dt = 1.0 / float(record_hz)
+        self._frame_tolerance = int(frame_tolerance)
         self._next_ts = 0.0
         self._last_written_frame = -1
         self._lock = threading.Lock()
@@ -116,19 +118,23 @@ class VlaLogWriter:
         return True
 
     def record(self, env: Any, sim_ts: float, ego_pose: Any) -> int:
-        """把这个 tick 里"新出现且能凑齐六路"的帧落盘，返回写入帧数。"""
+        """把这个 tick 里"新出现且能凑齐六路"的帧落盘，返回写入帧数。
+
+        用**容差组装**（默认 ±1 帧）：`sensor_tick > 0` 时六路相位不同步，严格同帧
+        命中率极低。实际帧号与跨度都写进 ``sync``，事后可按 ``max_span_frames`` 筛样本。
+        """
         written = 0
-        for fid in env.assemblable_frames():
+        for fid in getattr(env, "buffered_frame_ids", lambda: [])():
             if fid <= self._last_written_frame:
                 continue
-            res = env.multi_camera_frame_at(fid, sim_ts)
+            res = env.multi_camera_frame_tolerant(fid, sim_ts, tolerance=self._frame_tolerance)
             if not res.complete:
                 self.incomplete_ticks += 1
                 self._write_record({
                     "frame_id": int(fid), "sim_ts": round(float(sim_ts), 4),
                     "sync": {"status": "incomplete",
-                             "excluded": dict(res.excluded),
-                             "max_time_delta_s": res.max_time_delta_s},
+                             "tolerance": self._frame_tolerance,
+                             "excluded": dict(res.excluded)},
                     "images": None,
                 })
                 continue
@@ -147,8 +153,11 @@ class VlaLogWriter:
                 "ego": {"x": float(ego_pose.x_m), "y": float(ego_pose.y_m),
                         "z": float(ego_pose.z_m), "yaw": float(ego_pose.yaw_deg),
                         "roll": float(ego_pose.roll_deg), "pitch": float(ego_pose.pitch_deg)},
-                "sync": {"status": "complete", "excluded": {},
-                         "max_time_delta_s": res.max_time_delta_s},
+                "sync": {"status": "complete",
+                         "tolerance": self._frame_tolerance,
+                         "max_span_frames": res.max_span_frames,
+                         "frames": res.as_dict()["frames"],
+                         "excluded": {}},
                 "images": images,
             })
             self._last_written_frame = fid
@@ -194,6 +203,9 @@ def main() -> int:
     ap.add_argument("--out", default="runs")
     ap.add_argument("--town", default=None)
     ap.add_argument("--no-render", action="store_true")
+    ap.add_argument("--frame-tolerance", type=int, default=1,
+                    help="六路允许的帧号跨度。0=严格同帧（sensor_tick>0 时命中率极低）；"
+                         "1=允许差一帧，落盘时记 max_span_frames 便于事后筛")
     ap.add_argument("--bev-sensor-tick", type=float, default=0.2,
                     help="六路相机出图间隔（秒）。0=每步都出图，实测 6 路 20Hz 回调"
                          "会把客户端压垮（几十秒后 Aborted）；0.2=5Hz 稳定，且 2Hz 采样仍有余量")
@@ -229,7 +241,8 @@ def main() -> int:
     try:
         runtime = build_scenario(env, spec)
         specs = bus_camera_specs()
-        writer = VlaLogWriter(Path(args.out), run_id, specs, record_hz=args.record_hz)
+        writer = VlaLogWriter(Path(args.out), run_id, specs, record_hz=args.record_hz,
+                              frame_tolerance=args.frame_tolerance)
 
         def on_tick(sim_ts: float) -> None:
             runtime.update(sim_ts)

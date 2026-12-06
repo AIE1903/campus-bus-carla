@@ -371,6 +371,26 @@ class CarlaEnv:
             raise RuntimeError("未启用 bev_rig：需要 CarlaEnv(bev_rig=True)")
         return self._bev_history.select(target_frame, target_timestamp)
 
+    def multi_camera_frame_tolerant(
+        self, target_frame: int, target_timestamp: float, tolerance: int = 1
+    ) -> Any:
+        """允许每路差 ±tolerance 帧的组装结果（带 ``max_span_frames``）。
+
+        严格同帧在 ``sensor_tick > 0`` 时命中率极低（实测 5/700）。这里放宽到"离目标帧
+        最近、且跨度在容差内"，落盘时把实际帧号与跨度写进 ``sync``，事后可按跨度筛。
+        """
+        if self._bev_history is None:
+            raise RuntimeError("未启用 bev_rig：需要 CarlaEnv(bev_rig=True)")
+        return self._bev_history.select_with_tolerance(
+            target_frame, target_timestamp, tolerance=tolerance
+        )
+
+    def buffered_frame_ids(self) -> list:
+        """历史缓冲里出现过的帧号（含凑不齐的）。容差组装时按它逐个试。"""
+        if self._bev_history is None:
+            return []
+        return self._bev_history.frame_ids()
+
     def assemblable_frames(self) -> list:
         """当前缓冲里**能凑齐六路**的帧号（升序）。录制端按它逐个取。"""
         if self._bev_history is None:

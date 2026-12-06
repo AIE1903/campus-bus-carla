@@ -146,3 +146,50 @@ def test_empty_history_reports_incomplete():
     res = h.select(1, 0.0)
     assert not res.complete
     assert h.latest_frame_id() is None
+
+
+# ------------------------------------------------- 容差组装（±k 帧）
+def test_tolerance_completes_when_phases_differ_by_one():
+    """六路相位差 1 帧是最常见的情形：严格同帧失败，容差 1 能齐。"""
+    h = CameraHistory(_specs())
+    for spec in _specs():
+        if spec.camera_id != "rear":
+            h.push(_frame(spec.camera_id, 100))
+    # rear 只到 101（晚一帧）——这才是真实的相位差
+    h.push(_frame("rear", 101))
+    assert not h.select(100, 10.0).complete      # 严格同帧：不齐
+    r = h.select_with_tolerance(100, 10.0, tolerance=1)
+    assert r.complete
+    assert r.max_span_frames == 1
+    assert r.chosen["rear"].sensor_frame == 101
+
+
+def test_tolerance_picks_nearest_per_camera():
+    h = CameraHistory(_specs())
+    for cam in [s.camera_id for s in _specs()]:
+        h.push(_frame(cam, 100))
+        h.push(_frame(cam, 101))
+    r = h.select_with_tolerance(100, 10.0, tolerance=1)
+    assert r.complete
+    assert all(f.sensor_frame == 100 for f in r.frames), "应优先取最近的那一帧"
+
+
+def test_tolerance_reports_missing_beyond_window():
+    h = CameraHistory(_specs())
+    for spec in _specs():
+        if spec.camera_id != "rear":
+            h.push(_frame(spec.camera_id, 100))
+    h.push(_frame("rear", 105))
+    r = h.select_with_tolerance(100, 10.0, tolerance=1)
+    assert not r.complete
+    assert r.excluded["rear"].startswith("outside_tolerance")
+
+
+def test_tolerance_zero_equals_strict():
+    h = CameraHistory(_specs())
+    for spec in _specs():
+        if spec.camera_id != "rear":
+            h.push(_frame(spec.camera_id, 100))
+    h.push(_frame("rear", 101))
+    r = h.select_with_tolerance(100, 10.0, tolerance=0)
+    assert not r.complete
