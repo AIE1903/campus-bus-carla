@@ -1,39 +1,43 @@
 # 校巴自动驾驶：CARLA + UniDriveVLA
 
-下园（Undergarden）校巴的仿真、六路相机采集与 VLA 决策底座。本仓库负责「仿真 ↔ 数据 ↔ 模型」的边界：CARLA 里的校巴、六路相机与同步采集，VLA 的输入/输出契约、异步推理保护、记录与重放，以及把校巴录制导出成 UniDriveVLA 能直接消费的 Bench2Drive 帧格式。
+下园（Undergarden）校巴的仿真、六路相机采集与 VLA 决策底座。本仓库负责「仿真 ↔ 数据 ↔ 模型」的边界：CARLA 里的校巴与六路相机、VLA 的输入/输出契约、异步推理保护、轨迹跟随、记录与重放，以及把校巴录制导出成 UniDriveVLA 能直接消费的 Bench2Drive 帧格式。
 
-> **本次整合（2026-12-06）**：把仓库里更完整的 VLA 决策底座（BEV / temporal / 异步推理 / 记录重放）合入本机，保留本地在下园地图、穿梭车与六路采集上的改动。合并后 `pytest` **189 passed**。
+> **本次整合（2026-12-06）**：本机原停在 PR #14，现已接入远端 `main`（#15–#23）并合并三个 VLA PR：#24 推理环境、#25 UniDriveVLA 适配器、#26 离线回放方案。合并后 `pytest` **277 passed**。
 
 ## 当前状态
 
 | 能力 | 状态 | 入口 |
 |---|---|---|
 | 下园地图 + 穿梭车闭环 | 可用 | `scripts/run_undergarden_shuttle.py` |
+| 六路相机挂载（唯一入口） | 可用 | `campus_vla/sim/mount.py`、`scripts/mount_cameras.py` |
 | 六路相机规格（`bus-proposed-v2`） | 提案值，未标定 | `campus_vla/sim/camera_specs.py` |
-| 六路相机采集（同帧、缺帧不补） | 代码就绪，受本机渲染阻塞 | `scripts/record_six_cam.py` |
-| VLA 决策底座（异步、超时、保护、重放） | 可用，189 测试通过 | `campus_vla/agent/loop.py` |
-| UniDriveVLA Stage 3 离线推理 | 已在集群跑通（Bench2Drive 20 帧） | 集群 `run_stage3_sequence.py` |
+| 六路同帧采集（缺帧不补） | 代码就绪，受本机渲染阻塞 | `scripts/record_six_cam.py` |
+| VLA 决策底座（异步、超时、保护、重放） | 可用 | `campus_vla/agent/loop.py` |
+| 轨迹跟随（EgoTrajectory / PurePursuit） | 可用 | `campus_vla/traj/` |
+| UniDriveVLA 适配器（六路对位 + 轨迹→Action） | 可用，39 个用例 | `campus_vla/vla/unidrivevla.py` |
+| UniDriveVLA 模型推理 | 在集群 GPU 平台，仓库只注入 planner | `tools/vla/`、集群脚本 |
 | 校巴录制 → Bench2Drive 帧格式 | 可用，已做往返校验 | `scripts/export_b2d_frames.py` |
-| 校巴六路 → UniDriveVLA 实拍推理 | 待相机渲染恢复后执行 | 见「六路采集」一节 |
+| 校巴六路 → 实拍离线轨迹 | 待相机渲染恢复 | 见「六路采集」 |
 
 ## 目录结构
 
 ```
 campus_vla/
-  agent/           闭环主循环（异步推理、超时/过期/异常保护）与推理封装
-  bev/             六路契约、按帧同步、几何、目标级融合、SVG 渲染
-  temporal/        多目标短窗跟踪与观测历史
-  perception/      单目相机模型、YOLO、共享检测测量
-  vla/             Observation/Action 契约与适配器（mock / rule_yolo / rule_temporal）
-  sim/             CARLA 世界、场景、交通、校巴资产、相机规格、自车状态
-  recorder.py      逐帧记录（frames.jsonl / inferences.jsonl）
-  metrics.py       指标与期望校验（含保护帧口径）
-  run_info.py      运行元信息
-scripts/           demo、穿梭车、六路采集、B2D 导出、决策重放、地图工具
-docs/              VLA 契约、BEV 契约、决策底座、下园地图与部署说明
-tests/             189 个纯 Python 测试（不依赖 CARLA）
-maps/              下园车道图与 xodr
-assets/            12 m 校巴资产（FBX / UE 绑定 / 预览）
+  agent/       闭环主循环（异步推理、超时/过期/异常保护、迟到结果只记录）
+  bev/         六路契约、按帧同步、几何、目标级融合、SVG 渲染
+  temporal/    多目标短窗跟踪与观测历史
+  traj/        EgoTrajectory、PurePursuitFollower、路线/站点、技能
+  perception/  单目相机模型、YOLO、共享检测测量
+  vla/         Observation/Action 契约与适配器（mock / rule_yolo / rule_temporal / unidrivevla）
+  sim/         CARLA 世界、场景、交通、校巴资产、相机规格、六路挂载、自车状态
+  recorder.py  逐帧记录（frames.jsonl / inferences.jsonl）
+  metrics.py   指标与期望校验（含保护帧口径）
+tools/vla/     5090 环境自检/搭建、8 处上游补丁、闭环与前瞻基准脚本
+scripts/       demo、穿梭车、六路采集、B2D 导出、决策重放、地图工具
+docs/          VLA 契约/适配器/回放/交接、BEV 契约、轨迹口径、下园部署
+tests/         277 个纯 Python 测试（不依赖 CARLA）
+maps/          下园车道图与 xodr
+assets/        12 m 校巴资产（FBX / UE 绑定 / 预览）
 ```
 
 ## 快速开始
@@ -41,14 +45,9 @@ assets/            12 m 校巴资产（FBX / UE 绑定 / 预览）
 ```powershell
 # Python 3.9–3.12（CARLA 客户端只提供到 cp312）
 pip install -r requirements.txt
+python -m pytest -q tests          # 277 passed，不需要 CARLA
 
-# 全量测试（不需要 CARLA）
-python -m pytest -q tests
-
-# 规则版闭环 demo（需要 CARLA 服务）
 python scripts/run_demo.py --scenario straight_static --adapter rule_yolo
-
-# 下园穿梭车
 python scripts/run_undergarden_shuttle.py --carla-root D:\CARLA_0.9.16
 ```
 
@@ -62,9 +61,9 @@ Start-Process $exe -WorkingDirectory $wd -ArgumentList `
   '-carla-rpc-port=2000','-carla-streaming-port=2001'
 ```
 
-必须显式设置 `-WorkingDirectory` 与 `-carla-streaming-port=2001`，否则进程秒退或客户端连不上流端口。
+必须显式 `-WorkingDirectory` 与 `-carla-streaming-port=2001`，否则进程秒退或客户端连不上流端口。
 
-## VLA 决策底座
+## VLA 契约与适配器
 
 公共契约（`campus_vla/vla/base.py`，**换模型不许改**）：
 
@@ -74,15 +73,26 @@ Action(throttle, brake, steer, intent, meta)
 VLAAdapter: name / latency_hint_s / reset(instruction) / act(obs)
 ```
 
-- **异步推理**：控制保持 20 Hz，推理在独立线程完成；超时、观测过期、适配器异常或非法动作一律走安全动作，迟到的结果只记录、不恢复旧动作。
-- **记录/重放**：`recorder.py` 落 `frames.jsonl` 与 `inferences.jsonl`；`scripts/replay_decisions.py` 可离线重放原始输入，不连 CARLA。
-- **适配器**：`mock`、`rule_yolo`、`rule_temporal`（多目标短窗）。新增模型只需在 `vla/registry.py` 注册一行。
+- **异步推理**：控制保持 20 Hz，推理在独立线程；超时、观测过期、适配器异常或非法动作走安全动作，迟到结果只记录、不恢复旧动作。
+- **适配器**：`mock`、`rule_yolo`、`rule_temporal`、`unidrivevla`。新增模型只需在 `vla/registry.py` 注册一行。
 
-## 六路相机与 UniDriveVLA
+### UniDriveVLA 适配器（PR #25）
 
-### 规格
+模型输出不是动作而是未来轨迹 `(N,2)`，适配器做三件事：
 
-`campus_vla/sim/camera_specs.py` 给出 `bus-proposed-v2`：六路 640×360、车顶 3.95 m、侧向 ±1.50 m，`front` 朝前、`rear` 朝后、左前/右前朝后、左后/右后朝前，俯仰 -19°/-15°/-12°。**这是提案值，装车后必须实测并换版本号**。
+1. **输入**：从 `Observation.extra["multi_camera"]` 取六路图（契约本身仍是单图），自行维护 0.5 s 历史环形缓冲；
+2. **输出**：轨迹 → `EgoTrajectory` → `PurePursuitFollower` → `Action`，**不另写控制律**；
+3. **来源**：轨迹固定标 `source="unidrivevla"`，避免与几何规则轨迹混淆。
+
+模型推理通过注入 `planner` 完成；仓库内不含 CUDA 代码。**`lateral_sign` 的符号尚未实测确认**，需用一条右转弯道对比 CARLA 真值 yaw 后定标。详见 `docs/vla-adapter.md`。
+
+## 六路相机与 UniDriveVLA 离线链路
+
+### 规格与挂载
+
+- 规格：`campus_vla/sim/camera_specs.py`（`bus-proposed-v2`，640×360，车顶 3.95 m，侧向 ±1.50 m，front 朝前 / rear 朝后 / 左前右前朝后 / 左后右后朝前）。
+- 挂载：**只走** `campus_vla/sim/mount.py::attach_six_cameras`（CLI：`scripts/mount_cameras.py`），避免多套安装位。
+- 提案值不是标定；装车实测后必须换版本号。
 
 ### 采集
 
@@ -90,48 +100,69 @@ VLAAdapter: name / latency_hint_s / reset(instruction) / act(obs)
 python scripts/record_six_cam.py --frames 60 --out runs/six_cam_001 --command LANE_FOLLOW
 ```
 
-- 只有六路都拿到**同一 CARLA frame id** 才落盘；缺帧写入 `missing.json` 并跳过，**绝不用上一帧补齐**；
-- 每帧保存六张 JPG + `meta.json`（仿真时间、车辆位姿、车速、控制量、指令、内参、外参、标定版本）；
-- 有限缓冲（默认 8 帧）+ 单帧等待超时 + 总超时，失败也写 `run.log`。
+- 只有六路都拿到**同一 CARLA frame id** 才落盘；缺帧写 `missing.json` 并跳过，**绝不用上一帧补齐**；
+- 每帧六张 JPG + `meta.json`（仿真时间、位姿、车速、控制量、指令、内参、外参、标定版本）；
+- 有限缓冲（默认 8 帧）+ 单帧等待 + 总超时，失败也写 `run.log`。
 
-### 导出给 UniDriveVLA
+### 导出与离线推理
 
 ```powershell
 python scripts/export_b2d_frames.py --recording runs/six_cam_001 `
   --out runs/b2d_export_001 --command LANE_FOLLOW
 ```
 
-输出是 UniDriveVLA 离线脚本直接可读的 `bench2drive-frame-XXXXX/{ego.json, rgb_*.jpg}`。已完成往返校验：从 Bench2Drive `00050` 反向构造校巴录制再导出，`x/y/speed/theta/command` 与原帧完全一致，六路图均为 1600×900。
+输出 `bench2drive-frame-XXXXX/{ego.json, rgb_*.jpg}`，集群侧用 `run_stage3_sequence.py` 跑。已完成往返校验：从 Bench2Drive `00050` 反向构造校巴录制再导出，`x/y/speed/theta/command` 与原帧完全一致，六路图 1600×900。
 
-### 坐标与编码（重要）
+### 坐标与编码
 
 | 项目 | 校巴/本仓库 | Bench2Drive / UniDriveVLA | 转换 |
 |---|---|---|---|
-| 车体系 | `x` 前、`y` 右 | `x` 右、`y` 前 | `(x_bus, y_bus) = (y_b2d, x_b2d)`，符号需用已知点实测 |
+| 车体系 | `x` 前、`y` 右 | `x` 侧向、`y` 前向 | `world = ego + forward*y + right*x`，`lateral_sign` 待实测 |
 | 朝向 | CARLA yaw（度） | `theta`（弧度） | `radians(yaw)` |
 | 车速 | m/s | m/s | 直接使用 |
 | 指令 | 语义标签 | 原始码 1–6（模型内部再 −1） | `TURN_LEFT=1 … CHANGE_LANE_RIGHT=6` |
 | 图像 | 640×360 | 1600×900 | 导出时 LANCZOS 放大，`manifest.json` 记录倍率 |
 
-内参：B2D 离线脚本用固定矩阵（前 `fx=1142.5`、后 `fx=560`），**校巴接入时必须替换成自己的标定**；缩放图像时投影参数需同步缩放。
+内参：B2D 离线脚本用固定矩阵（前 `fx=1142.5`、后 `fx=560`），**校巴接入必须替换成自己的标定**；缩放图像时投影参数同步缩放。
+
+## 集群推理环境（tools/vla）
+
+`tools/vla/` 把「在 RTX 5090（sm_120）上跑 UniDriveVLA」固化成脚本：
+
+| 脚本 | 用途 |
+|---|---|
+| `check_env.py` | 一条命令自检版本/capability/mmcv ops/flash-attn/权重/锚点 |
+| `setup_env.sh` | 从零搭环境（含两个源码编译，`--with-carla` 可连 CARLA） |
+| `run_closed_loop.sh` | 单卡跑一条官方路线（含 Xvfb、端口清理） |
+| `patches/apply_patches.py` | 应用 8 处上游补丁（含 DeepSpeed checkpoint 解包；missing 过多时硬失败） |
+| `forward_bench.py` / `mk_anchors.py` / `analyze_trace.py` | 前向基准、锚点导出、轨迹诊断 |
+
+2026-12-04 实测：Py 3.9.25 / torch 2.8.0+cu128 / nvcc 12.8.93 / mmcv 1.7.2 / mmdet3d 1.0.0rc6 / flash-attn 2.8.3；模型 2960.7 M 参数，权重 missing 0 / unexpected 0。
 
 ## 已知问题
 
-1. **本机 CARLA 相机渲染不出帧**（2026-12-06 排查）：服务端 tick 正常（~16 fps）、窗口存在，但单路 RGB 只投递 1–3 帧后静默；`Town10HD_Opt` 与 `undergarden_real` 均复现。UE4 Editor 路线 10 分钟未起 RPC。修复方向：在桌面会话把 `CarlaUE4-Win64-Shipping.exe` 指定为「高性能 NVIDIA 处理器」。
-2. **加速度/角速度**：`record_six_cam.py` 暂未采集，导出时显式填 0 并在 `manifest.json` 标注，不是静默伪造。
-3. **相机标定**：`bus-proposed-v2` 是提案值，未实测。
-4. **六路 BEV 闭环**：当前是可复跑的离线 Draft，`Observation` 仍是单图；六路 → VLA 走「录制 → 导出 → 离线推理」链路，不经过 BEV 融合。
+1. **本机 CARLA 相机渲染不出帧**（2026-12-06）：服务端 tick 正常（~16 fps）、窗口存在，单路 RGB 只投递 1–3 帧后静默；`Town10HD_Opt` 与 `undergarden_real` 均复现，Editor 路线 10 分钟未起 RPC。修复方向：桌面会话把 `CarlaUE4-Win64-Shipping.exe` 设为「高性能 NVIDIA 处理器」。
+2. **加速度/角速度**：`record_six_cam.py` 未采集，导出时显式填 0 并在 `manifest.json` 标注。
+3. **标定**：`bus-proposed-v2` 是提案值；`lateral_sign` 未实测。
+4. **六路 BEV 闭环**：仍是离线 Draft，`Observation` 为单图；六路 → VLA 走「录制 → 导出 → 离线推理」。
 
-## 版本来源
+## PR 来源
 
-- `main`：`fbab855`（PR #14，六路 CameraSpec / 自车状态 / 12 m 校巴资产）
-- VLA 决策底座：`origin/docs/c-stage-delivery`（`ee0b75a`）中的 39 个文件（`bev/`、`temporal/`、`agent/inference.py`、`perception/measurement.py`、`vla/rule_temporal.py`、记录/重放与文档测试）
-- 本地补充：下园地图与穿梭车改动、`campus_vla/metrics.py` 的两个校验键、`scripts/record_six_cam.py`、`scripts/export_b2d_frames.py`
+本地基线 `fbab855`（PR #14）。本次接入：
+
+| PR | 内容 | 状态 |
+|---|---|---|
+| #15–#23 | 校巴 UE 资产、材质、发布说明、构建链、EgoTrajectory、路线/站点、README | 远端已合并，本次 merge 进本地 |
+| #24 | 推理环境与官方闭环（sm_120 配方 + 8 处补丁 + 自检/启动脚本） | OPEN，本次合并 |
+| #25 | UniDriveVLA 适配器（六路对位 + 离线用例） | OPEN，本次合并 |
+| #26 | 离线回放方案（录制格式、采样、指标、验收门） | OPEN，本次合并 |
+
+本地补充：下园地图/穿梭车改动、`metrics.py` 的两个校验键、`scripts/record_six_cam.py`、`scripts/export_b2d_frames.py`、本 README。
 
 ## 待办
 
 - [ ] 修好本机相机渲染，录出六路连续同帧样本
-- [ ] 用已知点核对 `(x_bus, y_bus) = (y_b2d, x_b2d)` 的符号
+- [ ] 用已知点/右转弯道核对 `lateral_sign` 与 `(x_bus, y_bus) = (y_b2d, x_b2d)`
 - [ ] 替换 Bench2Drive 固定内参为校巴实测标定
-- [ ] 六路实拍数据跑通 UniDriveVLA 离线轨迹
+- [ ] 六路实拍跑通 UniDriveVLA 离线轨迹
 - [ ] 旁路验证（现有控制器开车，VLA 只记录）后再做闭环

@@ -115,21 +115,15 @@ def main() -> int:
             raise RuntimeError("failed to spawn vehicle at spawn point %d" % args.spawn_index)
         log("vehicle spawned")
 
-        for spec in specs:
-            cam_bp = blueprints.find("sensor.camera.rgb")
-            cam_bp.set_attribute("image_size_x", str(int(spec.width)))
-            cam_bp.set_attribute("image_size_y", str(int(spec.height)))
-            cam_bp.set_attribute("fov", str(float(spec.fov_deg)))
-            cam_bp.set_attribute("sensor_tick", "0.0")
-            transform = carla.Transform(
-                carla.Location(x=float(spec.x_m), y=float(spec.y_m), z=float(spec.z_m)),
-                carla.Rotation(pitch=float(spec.pitch_deg), yaw=float(spec.yaw_deg)),
-            )
-            camera = world.spawn_actor(cam_bp, transform, attach_to=vehicle)
-            camera.listen(lambda image, cid=spec.camera_id: buffers[cid].__setitem__(int(image.frame), image))
-            cameras.append(camera)
-        log("six cameras spawned")
+        def _on_image(camera_id: str, image: Any) -> None:
+            buffers[camera_id][int(image.frame)] = image
 
+        # 六路挂载统一走 campus_vla.sim.mount，避免和 verify_bev_rig.py 出现两套安装位。
+        camera_map = attach_six_cameras(
+            world, vehicle, specs=specs, carla=carla, blueprints=blueprints, on_image=_on_image
+        )
+        cameras = list(camera_map.values())
+        log("six cameras spawned via campus_vla.sim.mount")
         for _ in range(max(args.warmup, 0)):
             world.tick()
 
@@ -214,9 +208,7 @@ def main() -> int:
         return 1
     finally:
         try:
-            for camera in cameras:
-                camera.stop()
-                camera.destroy()
+            detach_cameras(camera_map)
             if vehicle is not None:
                 vehicle.destroy()
             world.apply_settings(previous)
