@@ -6,7 +6,11 @@ import math
 from dataclasses import dataclass
 from typing import Iterable, List, Optional
 
-from ..config import CLIPPED_MIN_BOX_HEIGHT_FRAC, CLIPPED_TARGET_DISTANCE_M
+from ..config import (
+    CLIPPED_BOTTOM_MARGIN_PX,
+    CLIPPED_MIN_BOX_HEIGHT_FRAC,
+    CLIPPED_TARGET_DISTANCE_M,
+)
 from .camera import PinholeCamera
 from .yolo import Detection
 
@@ -107,6 +111,7 @@ def measure_detection(
     corridor_half_width_m: float,
     clipped_min_box_height_frac: float = CLIPPED_MIN_BOX_HEIGHT_FRAC,
     clipped_target_distance_m: float = CLIPPED_TARGET_DISTANCE_M,
+    clipped_bottom_margin_px: float = CLIPPED_BOTTOM_MARGIN_PX,
 ) -> DetectionMeasurement:
     raw_distance = camera.distance_from_bottom(detection.bottom)
     if raw_distance is None:
@@ -124,7 +129,8 @@ def measure_detection(
         (detection.center_x - camera.width / 2.0) * raw_distance / camera.focal_px
     )
     box_is_large = detection.height >= clipped_min_box_height_frac * camera.height
-    clipped = detection.bottom >= camera.height - 2.0 and box_is_large
+    bottom_near_edge = detection.bottom >= camera.height - clipped_bottom_margin_px
+    clipped = bottom_near_edge and box_is_large
     control_distance = (
         min(raw_distance, clipped_target_distance_m) if clipped else raw_distance
     )
