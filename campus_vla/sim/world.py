@@ -92,6 +92,7 @@ class CarlaEnv:
         ego_blueprint: Optional[str] = None,
         timeout_s: float = CARLA_TIMEOUT_S,
         bev_rig: bool = False,
+        bev_sensor_tick: float = 0.0,
         bev_specs: Optional[Any] = None,
     ) -> None:
         import carla  # 延迟导入，见模块 docstring
@@ -112,6 +113,9 @@ class CarlaEnv:
         #: 六路环视（BEV）相机；默认空，只有 bev_rig=True 才会有内容
         self._bev_specs_input = bev_specs
         self._bev_cameras: Dict[str, Any] = {}
+        #: 六路相机 sensor_tick（秒）。0 = 每步出图。
+        #: 实测 6 路每步回调会让客户端几十秒后 Aborted；调大可降回调频率。
+        self._bev_sensor_tick = float(bev_sensor_tick)
         self._bev_specs: Dict[str, Any] = {}
         #: 每个相机"最新一帧"的 CameraFrame（含身份与图像）
         self._bev_latest: Dict[str, Any] = {}
@@ -309,7 +313,7 @@ class CarlaEnv:
             bp.set_attribute("image_size_x", str(spec.width))
             bp.set_attribute("image_size_y", str(spec.height))
             bp.set_attribute("fov", str(spec.fov_deg))
-            bp.set_attribute("sensor_tick", "0.0")  # 每个仿真步都出图
+            bp.set_attribute("sensor_tick", str(self._bev_sensor_tick))
             transform = carla.Transform(
                 carla.Location(x=spec.x_m, y=spec.y_m, z=spec.z_m),
                 carla.Rotation(
