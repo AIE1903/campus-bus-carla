@@ -327,7 +327,9 @@ class CarlaEnv:
         """每个相机一个回调，闭包绑定自己的 camera_id——否则分不清是谁的图。"""
 
         def _on_bev_image(image: Any) -> None:
-            image.convert(self._carla.ColorConverter.Raw)
+            # 不要在回调里调 image.convert()：`sensor.camera.rgb` 交付的已经是 8bit BGRA
+            # 原始数据，这一步纯属多余；而它是回调线程里的一次 C++ 调用，实测会
+            # `Fatal Python error: Aborted`（栈就落在这一行）。直接读 raw_data。
             raw = np.frombuffer(image.raw_data, dtype=np.uint8)
             bgra = raw.reshape((image.height, image.width, 4))
             frame = CameraFrame(
