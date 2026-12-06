@@ -13,6 +13,7 @@
 | 六路相机规格（`bus-proposed-v2`） | 提案值，未标定 | `campus_vla/sim/camera_specs.py` |
 | 六路同帧采集（缺帧不补） | 代码就绪，受本机渲染阻塞 | `scripts/record_six_cam.py` |
 | VLA 决策底座（异步、超时、保护、重放） | 可用 | `campus_vla/agent/loop.py` |
+| VLM 任务 Agent（计划—执行—失败回退） | 可用（离线测试） | `campus_vla/mission/` |
 | 轨迹跟随（EgoTrajectory / PurePursuit） | 可用 | `campus_vla/traj/` |
 | UniDriveVLA 适配器（六路对位 + 轨迹→Action） | 可用，39 个用例 | `campus_vla/vla/unidrivevla.py` |
 | UniDriveVLA 模型推理 | 在集群 GPU 平台，仓库只注入 planner | `tools/vla/`、集群脚本 |
@@ -26,6 +27,7 @@ campus_vla/
   agent/       闭环主循环（异步推理、超时/过期/异常保护、迟到结果只记录）
   bev/         六路契约、按帧同步、几何、目标级融合、SVG 渲染
   temporal/    多目标短窗跟踪与观测历史
+  mission/     VLM 任务 Agent：一句话任务 → 结构化计划 → 技能执行 → 失败回退
   traj/        EgoTrajectory、PurePursuitFollower、路线/站点、技能
   perception/  单目相机模型、YOLO、共享检测测量
   vla/         Observation/Action 契约与适配器（mock / rule_yolo / rule_temporal / unidrivevla）
@@ -85,6 +87,17 @@ VLAAdapter: name / latency_hint_s / reset(instruction) / act(obs)
 3. **来源**：轨迹固定标 `source="unidrivevla"`，避免与几何规则轨迹混淆。
 
 模型推理通过注入 `planner` 完成；仓库内不含 CUDA 代码。**`lateral_sign` 的符号尚未实测确认**，需用一条右转弯道对比 CARLA 真值 yaw 后定标。详见 `docs/vla-adapter.md`。
+
+### VLM 任务 Agent（PR #16）
+
+`campus_vla/mission/` 把「一句话任务」变成结构化计划，再交给 `AgentLoop` 执行：
+
+- `planner` / `qwen_planner`：任务 → 技能序列（JSON schema），不让模型逐帧开低层车；
+- `executor` / `runner` / `rule` / `composer`：技能执行、失败回退、无合法计划时不授权行驶；
+- `ControlOverride`：暂停/中止；异步结果采用前再做一次 supervisor 复查；
+- 记录 `missions.jsonl`，与 `frames.jsonl` / `inferences.jsonl` 按 observation_id 关联。
+
+未在真实 CARLA / 真实 Qwen 上跑过，也未执行 M01–M08；公共契约仍待审查。
 
 ## 六路相机与 UniDriveVLA 离线链路
 
@@ -153,9 +166,10 @@ python scripts/export_b2d_frames.py --recording runs/six_cam_001 `
 | PR | 内容 | 状态 |
 |---|---|---|
 | #15–#23 | 校巴 UE 资产、材质、发布说明、构建链、EgoTrajectory、路线/站点、README | 远端已合并，本次 merge 进本地 |
-| #24 | 推理环境与官方闭环（sm_120 配方 + 8 处补丁 + 自检/启动脚本） | OPEN，本次合并 |
-| #25 | UniDriveVLA 适配器（六路对位 + 离线用例） | OPEN，本次合并 |
-| #26 | 离线回放方案（录制格式、采样、指标、验收门） | OPEN，本次合并 |
+| #24 | 推理环境与官方闭环（sm_120 配方 + 8 处补丁 + 自检/启动脚本） | 已合并（MERGED） |
+| #25 | UniDriveVLA 适配器（六路对位 + 离线用例） | 已合并（MERGED） |
+| #26 | 离线回放方案（录制格式、采样、指标、验收门） | 已合并（MERGED） |
+| #16 | VLM 任务 Agent（计划—执行—失败回退 + 任务级记录） | 已合并（MERGED） |
 
 本地补充：下园地图/穿梭车改动、`metrics.py` 的两个校验键、`scripts/record_six_cam.py`、`scripts/export_b2d_frames.py`、本 README。
 
