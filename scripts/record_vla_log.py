@@ -157,7 +157,9 @@ class VlaLogWriter:
                 "sim_ts": round(float(frame_ts), 4),
                 "ego": {"x": float(ego_pose.x_m), "y": float(ego_pose.y_m),
                         "z": float(ego_pose.z_m), "yaw": float(ego_pose.yaw_deg),
-                        "roll": float(ego_pose.roll_deg), "pitch": float(ego_pose.pitch_deg)},
+                        "roll": float(ego_pose.roll_deg), "pitch": float(ego_pose.pitch_deg),
+                        # 速度是 B1 基线（匀速外推）的必需字段；没有它回放只能报错或从相邻帧推
+                        "speed_mps": float(self._speed_of(env))},
                 "sync": {"status": "complete",
                          "tolerance": self._frame_tolerance,
                          "max_span_frames": res.max_span_frames,
@@ -169,6 +171,17 @@ class VlaLogWriter:
             written += 1
         self.written_frames += written
         return written
+
+    @staticmethod
+    def _speed_of(env: Any) -> float:
+        """从 env 取自车速度；取不到就 0（回放端还有从相邻帧推的兜底）。"""
+        try:
+            return float(env.ego_state().speed_mps)
+        except Exception:
+            try:
+                return float(env.ego_pose().speed_mps)
+            except Exception:
+                return 0.0
 
     def _write_record(self, rec: Dict[str, Any]) -> None:
         self._frames_fp.write(json.dumps(rec, ensure_ascii=False) + "\n")
