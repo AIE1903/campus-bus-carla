@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import math
+
 import queue
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
@@ -168,6 +169,13 @@ class CarlaEnv:
         settings = self.world.get_settings()
         settings.synchronous_mode = True
         settings.fixed_delta_seconds = self.delta_s
+        # 子步约束：CARLA 要求 fixed_delta_seconds <= max_substep_delta_time * max_substeps，
+        # 否则会打 "values for the simulation are not valid" 并让客户端 abort。
+        # 默认 0.01 × 10 = 0.1 s，够 10 FPS 以上；降到 5 FPS（0.2 s）就必须把子步数放宽。
+        _max_step = 0.01
+        _need = int(math.ceil(float(self.delta_s) / _max_step)) + 1
+        settings.max_substep_delta_time = _max_step
+        settings.max_substeps = max(10, _need)
         # 集群上跑批时关掉渲染可以显著提速；相机数据仍然会出
         settings.no_rendering_mode = not render
         self.world.apply_settings(settings)
