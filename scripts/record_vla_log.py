@@ -194,6 +194,9 @@ def main() -> int:
     ap.add_argument("--out", default="runs")
     ap.add_argument("--town", default=None)
     ap.add_argument("--no-render", action="store_true")
+    ap.add_argument("--bev-sensor-tick", type=float, default=0.2,
+                    help="六路相机出图间隔（秒）。0=每步都出图，实测 6 路 20Hz 回调"
+                         "会把客户端压垮（几十秒后 Aborted）；0.2=5Hz 稳定，且 2Hz 采样仍有余量")
     ap.add_argument("--timeout-s", type=float, default=120.0,
                     help="CARLA 客户端超时。六路相机一个 tick 远慢于单路，"
                          "默认 20 s 会超时并把客户端拖进坏状态（实测直接访问违例崩溃）")
@@ -219,7 +222,8 @@ def main() -> int:
 
     env = CarlaEnv(town=town, render=not args.no_render,
                    ego_blueprint=ego_cfg.get("blueprint"), bev_rig=True,
-                   timeout_s=args.timeout_s)
+                   timeout_s=args.timeout_s,
+                   bev_sensor_tick=args.bev_sensor_tick)
     runtime = None
     writer = None
     try:
