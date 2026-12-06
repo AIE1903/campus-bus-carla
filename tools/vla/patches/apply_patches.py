@@ -40,13 +40,14 @@ def new_file(name, file, content, why):
     NEW_FILES.append(dict(name=name, file=file, content=content, why=why))
 
 
-def patch(name, file, original, patched, why):
+def patch(name, file, original, patched, why, replace_all=False):
     """marker 用来判「是否已应用」：只看 patched 整体是否还在会被上下文变化骗到，
     所以从 patched 里抽一小段独一无二的标记串。"""
     idx = patched.find("NOTE(vla-patch):")
     marker = patched[idx:idx + 45] if idx >= 0 else patched[:45]
     PATCHES.append(dict(name=name, file=file, original=original,
-                        patched=patched, why=why, marker=marker))
+                        patched=patched, why=why, marker=marker,
+                        replace_all=replace_all))
 
 
 # 1. py3.9 兼容：Element.getchildren() 在 3.9 被移除，官方代码里还有 3 处
@@ -311,21 +312,60 @@ patch(
     "MultiheadFlashAttention 构造 FlashMHA 时写死 device='cuda'，非 CUDA 环境无法实例化。",
 )
 
-# 自定义算子 deformable_aggregation：**不需要写代码**。上游 blocks.py 自带一条
-# 纯 torch 分支（feature_sampling + multi_view_level_fusion），由 config 的这个开关
-# 选择；构造函数默认就是 False，只是官方 config 把它打开成了 True。
+# VLM 主干用 `attn_implementation='flex'`（torch flex_attention）。它要求设备支持，
+# 在不支持的设备上会退到 transformers 的 flash-attention 路径并报
+# 「Could not find the currently requested flash attention implementation」。
+# 改成 sdpa：CPU/CUDA 都能跑，且与本项目「不需要 flash-attn」的取向一致。
 patch(
-    "config-torch-deform-attn",
+    "config-attn-sdpa",
     "Bench2Drive/projects/configs/unidrivevla_b2d_stage2_unified_2b.py",
-    "use_deformable_func = True\n",
-    "# NOTE(vla-patch): 置 False 改走上游自带的纯 torch 分支（feature_sampling +\n"
-    "# multi_view_level_fusion），免掉 deformable_aggregation 的 CUDA 扩展编译。\n"
-    "# 代价：与 CUDA kernel 不逐位一致（grid_sample 的边界语义略不同），结果要按\n"
-    "# 「非算子路径」标注，不能与官方数字直接比。\n"
-    "use_deformable_func = False\n",
-    "官方 config 打开 True 后必须有 deformable_aggregation CUDA 扩展；置 False 走上游自带纯 torch 路径。",
+    "        attn_implementation='flex',",
+    "        # NOTE(vla-patch): flex_attention 在部分设备不可用；改用 sdpa（等价 attention）\n"
+    "        attn_implementation='sdpa',",
+    "VLM 主干 attn_implementation='flex' 在不支持的设备上会要求 flash-attn；改 sdpa。",
 )
 
+# ops/__init__.py 无条件调 torch.cuda.get_device_name(0) 来选 A800 分支；
+# 在 CPU-only 的 torch 上直接 AssertionError。加个保护，CPU 上走通用实现。
+patch(
+    "ops-cuda-guard",
+    "Bench2Drive/projects/mmdet3d_plugin/ops/__init__.py",
+    "    device_name = torch.cuda.get_device_name(0)",
+    "    # NOTE(vla-patch): CPU 上没有 cuda，别在这里崩\n"
+    "    try:\n"
+    "        device_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else \"\"\n"
+    "    except Exception:\n"
+    "        device_name = \"\"",
+    "ops/__init__.py 无条件访问 cuda 设备名；CPU-only 环境会崩。",
+)
+
+# 视觉塔与语言模型在推理路径上被**写死**成 flash_attention_2（不是配置项）。
+# 没有 flash-attn 时 transformers 会在 lazy import 处直接抛错。改成 sdpa。
+patch(
+    "vlm-attn-sdpa-visual",
+    "Bench2Drive/projects/mmdet3d_plugin/models/vla/qwenvl3_vla_planning_head.py",
+    '        self.qwen3_vl_with_expert.qwen3_vl.visual.config._attn_implementation = "flash_attention_2"',
+    '        # NOTE(vla-patch): 无 flash-attn 时用 sdpa\n'
+    '        self.qwen3_vl_with_expert.qwen3_vl.visual.config._attn_implementation = "sdpa"',
+    "视觉塔写死 flash_attention_2；没有 flash-attn 会抛错，改 sdpa。",
+    replace_all=True,
+)
+
+patch(
+    "vlm-attn-sdpa-language",
+    "Bench2Drive/projects/mmdet3d_plugin/models/vla/qwenvl3_vla_planning_head.py",
+    '        self.qwen3_vl_with_expert.qwen3_vl.language_model.config._attn_implementation = "flash_attention_2"',
+    '        # NOTE(vla-patch): 同上\n'
+    '        self.qwen3_vl_with_expert.qwen3_vl.language_model.config._attn_implementation = "sdpa"',
+    "语言模型写死 flash_attention_2；同上看，改 sdpa。",
+    replace_all=True,
+)
+
+# deformable_aggregation：**config 保持 True**。
+# 原本打算置 False 走上游自带的纯 torch 分支，实测发现那条路是死代码：
+# `prepare_for_deformable_aggregation()` 把特征整理成 DAF 布局后传下去，而
+# `feature_sampling` 期待 5D 逐层特征，两者形状不兼容（实测 grid_sample 直接报 batch 不匹配）。
+# 所以改为：保持 True，由 `daf-ext-stub` 提供**纯 torch 的 forward 实现**（见 patches/files/）。
 
 # ---------------------------------------------------------------- 免编译：两处空壳
 # 上游有两个「导入期就要编译产物」的地方，与用不用算子无关：
@@ -461,16 +501,19 @@ def apply_one(repo, p, revert=False):
             return "ALREADY", path
         if p["patched"] not in text:
             return "NOANCHOR", path
+        # str.replace 的 count 传 -1 才是"全部"；传 0 是"一个都不换"
+        cnt = -1 if p.get("replace_all") else 1
         with open(path, "w", encoding="utf-8") as f:
-            f.write(text.replace(p["patched"], p["original"], 1))
+            f.write(text.replace(p["patched"], p["original"], cnt))
         return "REVERTED", path
 
     if p["marker"] in text:
         return "ALREADY", path
     if p["original"] not in text:
         return "NOANCHOR", path
+    cnt = -1 if p.get("replace_all") else 1
     with open(path, "w", encoding="utf-8") as f:
-        f.write(text.replace(p["original"], p["patched"], 1))
+        f.write(text.replace(p["original"], p["patched"], cnt))
     return "APPLIED", path
 
 
@@ -482,7 +525,13 @@ def apply_new_file(repo, item, revert=False):
             return "REVERTED", path
         return "ALREADY", path
     if os.path.exists(path):
-        return "ALREADY", path
+        # 内容变了就更新（便于迭代实现），一致才算 ALREADY
+        with open(path, encoding="utf-8") as f:
+            if f.read() == item["content"]:
+                return "ALREADY", path
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(item["content"])
+        return "UPDATED", path
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         f.write(item["content"])
@@ -514,7 +563,7 @@ def main():
     for item in NEW_FILES:
         status, path = apply_new_file(args.repo, item, args.revert)
         counts[status] = counts.get(status, 0) + 1
-        flag = {"APPLIED": "+", "ALREADY": "=", "REVERTED": "-", "NOANCHOR": "?", "MISSING": "!"}[status]
+        flag = {"APPLIED": "+", "UPDATED": "~", "ALREADY": "=", "REVERTED": "-", "NOANCHOR": "?", "MISSING": "!"}[status]
         try:
             shown = os.path.relpath(path, args.repo)
         except ValueError:  # Windows 上跨盘符
@@ -523,7 +572,7 @@ def main():
     for p in PATCHES:
         status, path = apply_one(args.repo, p, args.revert)
         counts[status] = counts.get(status, 0) + 1
-        flag = {"APPLIED": "+", "ALREADY": "=", "REVERTED": "-", "NOANCHOR": "?", "MISSING": "!"}[status]
+        flag = {"APPLIED": "+", "UPDATED": "~", "ALREADY": "=", "REVERTED": "-", "NOANCHOR": "?", "MISSING": "!"}[status]
         try:
             shown = os.path.relpath(path, args.repo)
         except ValueError:  # Windows 上跨盘符
