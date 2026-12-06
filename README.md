@@ -471,12 +471,13 @@ scripts/             run_demo / run_eval / summarize_run / annotate_run /
 docs/                DEPLOY.md（部署指南）
                      campus-import-report.md（地图导入全流程）
                      vla-contract.md（为什么要这层契约）
+                     vla-adapter.md（轨迹输出的模型怎么接：UniDriveVLA 适配器）
                      roadmap.md（提案 vs 现状、gap、各方向的成本与风险）
                      meeting-onepager.md（组会一页纸）
                      meeting-2026-11-27.md（11.27 组会纪要，任务与负责人）
                      decision-foundation.md（记录／watchdog／重放 Draft）
                      bev-contract.md（六路 BEV 契约与采集接线 Draft）
-tests/               纯 Python 单测，不需要 CARLA（126 个）
+tests/               纯 Python 单测，不需要 CARLA（277 个）
 maps/                LG600.xodr（路网）+ LG600_environment.fbx（几何源文件）
 ```
 
@@ -497,7 +498,7 @@ README 被编码工具弄坏，且场景结果一度和实际不符）。
 | `agent/loop.py`、`recorder.py`、`perception/measurement.py`、决策重放 | 本 README「结构／一次 tick／关键设计」+ `docs/decision-foundation.md` + `docs/vla-contract.md` |
 | `campus_vla/temporal/`、`rule_temporal.py`、`replay_temporal.py` | 本 README「多帧时序／结构／目录」+ 根目录多帧实施方案的状态边界 |
 | 新增/删除任何文档 | 本 README 的「目录」章节 + `scripts/check_encoding.py` + `tests/test_docs_encoding.py` |
-| 任何改动 | 提交前跑 `python scripts/check_encoding.py`、`python scripts/check_links.py` 和 `pytest`（126 条） |
+| 任何改动 | 提交前跑 `python scripts/check_encoding.py`、`python scripts/check_links.py` 和 `pytest`（277 条） |
 
 两条硬规矩：
 

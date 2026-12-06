@@ -49,6 +49,9 @@ def _load_builtin() -> None:
     from . import mock  # noqa: F401  导入即注册
     from . import rule_yolo  # noqa: F401  YOLO + 固定规则
     from . import rule_temporal  # noqa: F401  YOLO + 多目标短窗 Track + 固定规则
+    # 端到端轨迹模型：需要注入 planner 才能跑（模型在 GPU 环境里），
+    # 但 import 是安全的——不在构造期加载权重。
+    from . import unidrivevla  # noqa: F401  UniDriveVLA 轨迹 → Action
 
     _LOADED = True
 
