@@ -69,10 +69,11 @@ class CrossingWalker:
 class ScenarioRuntime:
     """把一份场景 yaml 变成实际存在于世界里的目标，并在每帧推进。"""
 
-    def __init__(self, env: Any, spec: Dict[str, Any]) -> None:
+    def __init__(self, env: Any, spec: Dict[str, Any], routes: Any = None) -> None:
         self.env = env
         self.spec = spec
         self.carla = env.carla
+        self.routes = routes
         self.route_length_m = float(spec.get("route_length_m") or 0.0)
         self.targets: List[Any] = []
         self.walkers: List[CrossingWalker] = []
@@ -95,6 +96,11 @@ class ScenarioRuntime:
 
             if kind == "pedestrian":
                 self._spawn_pedestrian(target, offset_m, lateral_m)
+            elif target.get("route_id"):
+                # 校园场景：按「路线 + 弧长」摆目标，而不是 ego 正前方若干米。
+                # 弯道上正前方 40 m 可能已经在路外，只有路线弧长保证在车道内。
+                actor = self._spawn_on_route(target)
+                self.targets.append(actor)
             else:
                 actor = self.env.spawn_obstacle(
                     offset_m=offset_m,
@@ -120,6 +126,44 @@ class ScenarioRuntime:
         #   第一版直接拿绝对时间和 trigger 比，导致「7 秒触发」变成「第 0 秒就触发」，
         #   行人早早走完，车到时路上空无一人——场景看着 PASS，其实什么都没测。
         self._start_time = self.env.world_time
+
+    def _spawn_on_route(self, target: Dict[str, Any]) -> Any:
+        """按「路线 + 弧长 + 横向偏移」摆一个目标。
+
+        校园路线是弯的，「ego 正前方 N 米」在弯道上可能落到路肩／建筑里。
+        这里用导出路线库的世界坐标，目标一定落在同一条路线上：
+
+        - ``route_id``：路线库里的 id（必填）；
+        - ``route_s_m``：沿路线的弧长（必填）；
+        - ``lateral_m``：相对路线的横向偏移，正=右侧（默认 0，即车道中心）；
+        - ``yaw_offset_deg``：朝向偏移，默认 180（车头朝自车，模拟迎面占道）；
+        - ``z_offset_m``：离地高度，默认 0.3。
+        """
+        if self.routes is None:
+            raise ValueError(
+                "场景目标用了 route_id，但运行器没有注入路线库："
+                "请用 --routes 给出导出的路线 JSON"
+            )
+        route_id = str(target["route_id"])
+        route = self.routes.get(route_id)
+        s_m = float(target.get("route_s_m"))
+        x, y, yaw_deg = route.at(s_m)
+        lateral_m = float(target.get("lateral_m") or 0.0)
+        if abs(lateral_m) > 0.0:
+            # CARLA 左手系：forward=(cos yaw, sin yaw)，right=(sin yaw, -cos yaw)
+            import math as _math
+
+            rad = _math.radians(yaw_deg)
+            x += lateral_m * _math.sin(rad)
+            y -= lateral_m * _math.cos(rad)
+        yaw = yaw_deg + float(target.get("yaw_offset_deg", 180.0))
+        return self.env.spawn_obstacle_at(
+            x=x,
+            y=y,
+            yaw_deg=yaw,
+            blueprint_id=str(target.get("blueprint") or "vehicle.audi.tt"),
+            z_offset_m=float(target.get("z_offset_m", 0.3)),
+        )
 
     def _spawn_pedestrian(self, target: Dict[str, Any], offset_m: float, lateral_m: float) -> None:
         actor = self.env.spawn_walker(forward_m=offset_m, lateral_m=lateral_m)
@@ -167,6 +211,9 @@ class ScenarioRuntime:
             self.traffic = None
 
 
-def build(env: Any, spec: Dict[str, Any]) -> ScenarioRuntime:
-    """按场景 dict 搭建世界。"""
-    return ScenarioRuntime(env, spec)
+def build(env: Any, spec: Dict[str, Any], routes: Any = None) -> ScenarioRuntime:
+    """按场景 dict 搭建世界。
+
+    ``routes`` 只给「按路线弧长摆目标」的校园场景用；普通 ego 相对场景不用传。
+    """
+    return ScenarioRuntime(env, spec, routes)

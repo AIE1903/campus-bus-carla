@@ -1,8 +1,7 @@
 ﻿"""运行落盘：逐帧真值／实际动作、推理生命周期、事件与必要图像。
 
-图像写入走独立线程：20 Hz 控制循环里同步写 PNG／JPEG 会阻塞 tick，进而把
-``observation_age`` 推高、自己触发 ``stale_observation``。磁盘跟不上时按队列
-上限丢图并计数，不能把控制频率交给磁盘。
+图像写入走独立线程和有界队列。默认在队列满时施加背压，保证验收要求的
+``submitted == written``；只有调用方显式给出等待超时才允许丢弃并留痕。
 """
 
 from __future__ import annotations
@@ -20,7 +19,7 @@ import numpy as np
 
 from .config import IMAGE_EVERY_N, IMAGE_QUALITY, RUNS_DIR, TRUTH_MAX_AGE_MS
 
-#: 待写图像队列上限（帧）。满了就丢并计入 ``dropped``，不阻塞控制。
+#: 待写图像队列上限（帧）。默认满时等待写线程，不静默牺牲验收证据。
 MAX_PENDING_IMAGES = 8
 
 #: JSONL 定期 flush 的墙钟间隔（秒）。异常退出时最多丢这么多日志。
@@ -35,6 +34,7 @@ _FRAME_META_KEYS = (
     "skill_target",
     "skill_route_id",
     "skill_station_id",
+    "route_control_latency_s",
     "route_state",
     "route_target",
     "route_leg_index",
@@ -71,6 +71,8 @@ _FRAME_META_KEYS = (
     "stop_suppressed_unconfirmed",
     "time_rewound",
     "history_length",
+    "predictions",
+    "prediction_control_role",
     # ---- 任务层（mission）逐帧诊断；旧 run 没有这些键时为 None ----
     "mission_id",
     "plan_id",
@@ -149,7 +151,7 @@ def unique_run_dir(out_root: Path, run_id: str) -> Path:
 
 
 class _AsyncImageWriter:
-    """有界队列＋单写线程；队列满时丢图并计数，永不阻塞调用方。"""
+    """有界队列＋单写线程；默认背压，显式超时才丢弃并计数。"""
 
     def __init__(self, max_pending: int = MAX_PENDING_IMAGES) -> None:
         self.max_pending = max(1, int(max_pending))
@@ -159,23 +161,47 @@ class _AsyncImageWriter:
         self.submitted = 0
         self.written = 0
         self.dropped = 0
+        self.backpressure_waits = 0
+        self.backpressure_wait_s = 0.0
         self.errors: List[str] = []
         self._thread = threading.Thread(
             target=self._run, name="recorder-image-writer", daemon=True
         )
         self._thread.start()
 
-    def submit(self, path: Path, image: Any, params: List[int]) -> bool:
-        """入队；队列满返回 False（调用方只记录，不重试、不阻塞）。"""
+    def submit(
+        self,
+        path: Path,
+        image: Any,
+        params: List[int],
+        *,
+        timeout_s: Optional[float] = None,
+    ) -> bool:
+        """入队；默认等待慢盘，显式超时才允许丢弃并返回 False。"""
+        if timeout_s is not None and (not math.isfinite(timeout_s) or timeout_s <= 0.0):
+            raise ValueError("图像写队列等待超时必须为正有限数")
         with self._lock:
             self.submitted += 1
+        item = (path, image, params)
+        waited = self._queue.full()
+        started = time.monotonic()
+        if waited:
+            with self._lock:
+                self.backpressure_waits += 1
         try:
-            self._queue.put_nowait((path, image, params))
+            if timeout_s is None:
+                self._queue.put(item, block=True)
+            else:
+                self._queue.put(item, block=True, timeout=timeout_s)
             return True
         except queue.Full:
             with self._lock:
                 self.dropped += 1
             return False
+        finally:
+            if waited:
+                with self._lock:
+                    self.backpressure_wait_s += time.monotonic() - started
 
     def _run(self) -> None:
         while True:
@@ -200,6 +226,8 @@ class _AsyncImageWriter:
                 "submitted": self.submitted,
                 "written": self.written,
                 "dropped": self.dropped,
+                "backpressure_waits": self.backpressure_waits,
+                "backpressure_wait_s": round(self.backpressure_wait_s, 6),
                 "errors": list(self.errors),
             }
 
@@ -261,7 +289,8 @@ class Recorder:
             "decision_schema_version": 1,
             "record_inference_images": self.record_inference_images,
             "image_writer": {
-                "mode": "async_thread",
+                "mode": "async_thread_backpressure",
+                "full_policy": "block_unless_explicit_timeout",
                 "max_pending_images": self._image_writer.max_pending,
             },
         }
@@ -486,6 +515,7 @@ class Recorder:
         batch: Any = None,
         *,
         record_images: bool = False,
+        image_write_timeout_s: Optional[float] = None,
         extra: Optional[dict] = None,
     ) -> None:
         payload = {
@@ -508,7 +538,10 @@ class Recorder:
                 path = self.bev_images_dir / name
                 bgr = np.ascontiguousarray(frame.image[:, :, ::-1])
                 queued = self._image_writer.submit(
-                    path, bgr, [int(cv2.IMWRITE_PNG_COMPRESSION), 3]
+                    path,
+                    bgr,
+                    [int(cv2.IMWRITE_PNG_COMPRESSION), 3],
+                    timeout_s=image_write_timeout_s,
                 )
                 images.append({
                     "camera_id": frame.camera_id,
@@ -558,8 +591,8 @@ class Recorder:
             return
         self._closed = True
         stats = self._image_writer.close()
-        if stats["dropped"] or stats["errors"]:
-            # 丢图必须留痕：否则「每次推理都有输入图」的重放前提会静默失效。
+        if stats["dropped"] or stats["errors"] or stats["written"] != stats["submitted"]:
+            # 丢图、写盘错误或收尾超时都必须留痕，不能静默破坏重放前提。
             self._write(self._event_fp, {
                 "schema_version": 1,
                 "run_id": self.run_id,

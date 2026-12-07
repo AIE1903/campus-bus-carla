@@ -36,12 +36,21 @@ from campus_vla.config import (  # noqa: E402
     MISSION_STANDSTILL_HOLD_S,
     MISSION_STANDSTILL_MPS,
 )
+from campus_vla.mission.campus_accept import (
+    CampusGateError,
+    LaunchFacts,
+    require_launch,
+)  # noqa: E402
 from campus_vla.mission.executor import MissionExecutor  # noqa: E402
 from campus_vla.mission.planner import JsonMissionPlanner, PlannerUnavailable  # noqa: E402
 from campus_vla.mission.qwen_planner import QwenMissionPlanner  # noqa: E402
 from campus_vla.mission.rule import MissionRule  # noqa: E402
 from campus_vla.mission.runner import generate_mission_id, run_mission_session  # noqa: E402
-from campus_vla.mission.schema import MISSION_CONTRACT_VERSION, MISSION_PARSER_VERSION  # noqa: E402
+from campus_vla.mission.schema import (  # noqa: E402
+    MISSION_CONTRACT_VERSION,
+    MISSION_PARSER_VERSION,
+    MissionPlanParser,
+)
 from campus_vla.recorder import Recorder  # noqa: E402
 from campus_vla.run_info import git_state  # noqa: E402
 from campus_vla.traj import (  # noqa: E402
@@ -103,6 +112,26 @@ def _load_route_libraries(args):
     return routes, stations, provenance
 
 
+def _load_required_plan(path_text):
+    """读「这次任务要求的计划」；用于拒绝模型给出的意外路线／站点顺序。"""
+    try:
+        raw = Path(path_text).read_bytes()
+    except OSError as exc:
+        raise SystemExit(f"必需计划文件读不到: {path_text}: {exc}") from exc
+    text = raw.decode("utf-8")
+    try:
+        parsed = MissionPlanParser().parse(text)
+    except (ValueError, UnicodeError) as exc:
+        raise SystemExit(f"必需计划文件不合法: {type(exc).__name__}: {exc}") from exc
+    if not parsed.skills:
+        raise SystemExit("必需计划文件里没有任何技能")
+    return parsed, {
+        "path": str(path_text),
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "plan": parsed.canonical(),
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="VLM 自然语言任务 Agent（受限技能）")
     parser.add_argument("--scenario", default="mission_free_100")
@@ -117,12 +146,22 @@ def main() -> int:
                         help="拒绝 verified=false 的站点")
     parser.add_argument("--instruction", default=None,
                         help="自然语言任务（planner=qwen 必填）")
+    parser.add_argument("--required-plan", default=None,
+                        help="本次任务要求的计划文件；模型给出别的路线／站点顺序时保持停车并判失败")
+    parser.add_argument("--campus-accept", action="store_true",
+                        help="校园验收硬检查：必须是 undergarden_real＋校巴＋qwen＋无 --mission-file")
+    parser.add_argument("--allow-protection", nargs="*", default=None,
+                        help="显式声明允许的保护介入计数；会写入 meta 供独立复核")
+    parser.add_argument("--follow", action="store_true",
+                        help="窗口模式下让观察者第三人称跟随自车（录屏用）")
     parser.add_argument("--model", default="Qwen/Qwen2.5-VL-7B-Instruct")
     parser.add_argument("--model-revision", default=None)
     parser.add_argument("--max-plan-s", type=float, default=MISSION_PLAN_MAX_S,
                         help="单次规划墙钟超时；超时后保持停车")
     parser.add_argument("--plan-late-grace-s", type=float, default=MISSION_PLAN_LATE_GRACE_S,
                         help="超时后仅为迟到留痕等待的墙钟窗口；不执行迟到计划")
+    parser.add_argument("--plan-history-frames", type=int, choices=range(1, 5), default=1,
+                        help="Qwen 规划前停车采集 1–4 帧真实前视历史；默认单图")
     parser.add_argument("--duration", type=float, default=120.0,
                         help="任务最长仿真时长（秒）")
     parser.add_argument("--hold-s", type=float, default=MISSION_POST_FAILURE_HOLD_S,
@@ -147,12 +186,24 @@ def main() -> int:
                         help="底层动作允许的来源观测年龄（仿真秒）")
     parser.add_argument("--record-inference-images", action="store_true",
                         help="保存每次底层推理输入；任务计划图始终单独保存")
+    parser.add_argument("--bev-readonly", action="store_true",
+                        help="六路严格同帧 BEV 只读接入 Observation.extra，不参与控制")
+    parser.add_argument("--bev-weights", default="yolo11n.pt")
+    parser.add_argument("--bev-conf", type=float, default=0.25)
+    parser.add_argument("--bev-device", default=None)
+    parser.add_argument("--bev-record-images", action="store_true",
+                        help="同时保存六路 BEV PNG；默认背压写盘")
     parser.add_argument("--pause-at-m", type=float, default=None,
                         help="受控测试钩子：到达该里程时外部暂停")
     parser.add_argument("--resume-after-s", type=float, default=None,
                         help="受控测试钩子：暂停多少仿真秒后恢复")
     args = parser.parse_args()
     routes, stations, route_files = _load_route_libraries(args)
+    required_plan, required_plan_file = (None, None)
+    if args.required_plan:
+        required_plan, required_plan_file = _load_required_plan(args.required_plan)
+    if args.campus_accept and args.no_render:
+        raise SystemExit("--campus-accept 不允许 --no-render：验收必须有可见画面")
     route_generator = RouteTrajectoryGenerator()
     route_follower = PurePursuitFollower()
 
@@ -183,6 +234,22 @@ def main() -> int:
         )
     rule = MissionRule()
 
+    if args.bev_record_images and not args.bev_readonly:
+        raise SystemExit("--bev-record-images 必须同时启用 --bev-readonly")
+    bev_runtime = bev_specs = bev_bridge = None
+    if args.bev_readonly:
+        from campus_vla.bev.observation import ReadonlyBevBridge
+        from campus_vla.bev.rig import validate_rig
+        from campus_vla.bev.runtime import BevRuntime
+        from campus_vla.perception.yolo import YoloDetector
+        from campus_vla.sim.camera_specs import bus_camera_specs
+
+        bev_specs = validate_rig(bus_camera_specs())
+        bev_detector = YoloDetector(
+            weights=args.bev_weights, conf=args.bev_conf, device=args.bev_device
+        )
+        bev_runtime = BevRuntime(bev_specs, bev_detector)
+
     from campus_vla.sim.scenario import build as build_scenario
     from campus_vla.sim.world import CarlaEnv
 
@@ -191,10 +258,32 @@ def main() -> int:
         render=not args.no_render,
         ego_blueprint=ego_cfg.get("blueprint"),
         ego_spawn=ego_cfg.get("spawn_xodr"),
+        bev_rig=bool(args.bev_readonly),
+        bev_specs=bev_specs,
     )
+    campus_facts = None
+    if args.campus_accept:
+        # 地图名／车辆蓝图只能在连上 CARLA 之后才知道；不满足就立刻退出，
+        # 不进入场景搭建，更不产生「看起来像验收」的 run 目录。
+        campus_facts = LaunchFacts(
+            map_name=env.world.get_map().name,
+            ego_blueprint=str(env.ego.type_id),
+            planner_type=str(planner.planner_type),
+            realtime_vlm=planner.planner_type == "qwen",
+            mission_file=args.mission_file,
+            routes_file=args.routes,
+            stations_file=args.stations,
+            require_verified_stations=bool(args.require_verified_stations),
+        )
+        try:
+            require_launch(campus_facts)
+        except CampusGateError as exc:
+            print(str(exc), file=sys.stderr)
+            env.close()
+            return 3
     runtime = None
     try:
-        runtime = build_scenario(env, spec)
+        runtime = build_scenario(env, spec, routes)
         mission_config = MissionExecutor(
             "meta",
             rule=rule,
@@ -213,6 +302,7 @@ def main() -> int:
             "max_distance_m": MISSION_MAX_DISTANCE_M,
             "max_plan_observation_age_s": MISSION_MAX_PLAN_OBSERVATION_AGE_S,
             "max_plan_s": args.max_plan_s,
+            "plan_history_frames": args.plan_history_frames,
             "plan_late_grace_s": args.plan_late_grace_s,
             "post_failure_hold_s": args.hold_s,
             "max_inference_s": args.max_inference_s,
@@ -241,6 +331,8 @@ def main() -> int:
             "render_mode": "no_render" if args.no_render else "rgb",
             "vehicle_dynamics_blueprint": str(env.ego.type_id),
             "ego_spawn_xodr": ego_cfg.get("spawn_xodr"),
+            "scenario_targets": spec.get("targets") or [],
+            "scenario_ego": ego_cfg,
             "traffic_seed": (spec.get("traffic") or {}).get("seed"),
             "route_id": None,
             "route_ids": list(routes.ids()) if routes is not None else [],
@@ -250,6 +342,27 @@ def main() -> int:
             "station_library": stations.describe() if stations is not None else None,
             "route_generator": route_generator.describe(),
             "route_follower": route_follower.describe(),
+            "required_plan": required_plan_file,
+            "campus_acceptance": (
+                {
+                    **campus_facts.describe(),
+                    "enabled": True,
+                    "allow_protection": list(args.allow_protection or []),
+                }
+                if campus_facts else {"enabled": False}
+            ),
+            "follow_camera": bool(args.follow),
+            "bev_observation": (
+                {
+                    "enabled": True,
+                    "read_only": True,
+                    "control_role": "observation_only",
+                    "frame_delay": 3,
+                    "record_images": bool(args.bev_record_images),
+                    "runtime": bev_runtime.describe(),
+                }
+                if bev_runtime is not None else {"enabled": False}
+            ),
             **git_state(),
             "python_version": sys.version.split()[0],
             "town": town,
@@ -266,6 +379,14 @@ def main() -> int:
             meta=meta,
             record_inference_images=args.record_inference_images,
         ) as recorder:
+            if bev_runtime is not None:
+                bev_bridge = ReadonlyBevBridge(
+                    env,
+                    bev_runtime,
+                    recorder,
+                    frame_delay=3,
+                    record_images=args.bev_record_images,
+                )
             result = run_mission_session(
                 env=env,
                 runtime=runtime,
@@ -288,6 +409,10 @@ def main() -> int:
                 stations=stations,
                 route_generator=route_generator,
                 route_follower=route_follower,
+                required_plan=required_plan,
+                tick_callback=(env.update_spectator if args.follow else None),
+                bev_bridge=bev_bridge,
+                plan_history_frames=args.plan_history_frames,
             )
             executed = result["mission"].get("executed_plan") or {}
             skills = (executed.get("plan") or {}).get("skills") or []
@@ -321,6 +446,7 @@ def main() -> int:
             "town": town,
             "route_length_m": runtime.route_length_m,
             "mission": result["mission"],
+            "bev_readonly": result.get("bev"),
             "image_writer": recorder.image_stats,
         }
         (recorder.dir / "summary.json").write_text(

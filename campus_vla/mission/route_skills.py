@@ -168,6 +168,7 @@ class RouteSkillController:
         follower: 跟随器；默认 ``PurePursuitFollower()``。
         arrive_speed_eps_mps: 判定「已停稳」的速度阈值。
         route_end_eps_m: ``follow_route`` 判定到达终点的距离阈值。
+        control_latency_s: 旧观测与 hold-last 的延迟预算，用于末段制动余量。
     """
 
     def __init__(
@@ -179,12 +180,16 @@ class RouteSkillController:
         arrive_speed_eps_mps: float = DEFAULT_ARRIVE_SPEED_EPS_MPS,
         route_end_eps_m: float = DEFAULT_ROUTE_END_EPS_M,
         max_snap_m: float = DEFAULT_MAX_SNAP_M,
+        control_latency_s: float = 0.0,
     ) -> None:
         self.spec = spec
         self.generator = generator or RouteTrajectoryGenerator()
         self.follower = follower or PurePursuitFollower()
         self.arrive_speed_eps_mps = float(arrive_speed_eps_mps)
         self.route_end_eps_m = float(route_end_eps_m)
+        if not math.isfinite(float(control_latency_s)) or control_latency_s < 0.0:
+            raise ValueError("control_latency_s 必须是非负有限数")
+        self.control_latency_s = float(control_latency_s)
         if max_snap_m <= 0.0:
             raise ValueError("max_snap_m 必须为正数")
         self.max_snap_m = float(max_snap_m)
@@ -289,10 +294,11 @@ class RouteSkillController:
             # 又被推远（例如倒车／滑移），回到 driving 重新收敛。
             self._state = "driving"
 
-        # 在轨迹停车速度剖面之外，再用实时剩余距离兜底。
+        # 旧控制动作在下一结果前仍可能执行，制动余量必须覆盖这段行驶距离。
+        latency_margin = speed * self.control_latency_s
         allowed = math.sqrt(
             2.0 * float(self.generator.max_decel_mps2)
-            * max(0.0, remaining - self._arrival_threshold())
+            * max(0.0, remaining - self._arrival_threshold() - latency_margin)
         )
         action = self.follower.compute(trajectory, ego, current_speed_mps=speed)
         if speed > allowed + 0.05:
@@ -327,6 +333,7 @@ class RouteSkillController:
             "skill_state": self._state,
             "skill_target": self.spec.target_label(),
             "skill_route_id": self.spec.route.route_id,
+            "route_control_latency_s": self.control_latency_s,
             "skill_station_id": (
                 self.spec.station.station_id if self.spec.station is not None else None
             ),
@@ -366,12 +373,17 @@ class RouteSkillSequence:
         *,
         generator: Optional[RouteTrajectoryGenerator] = None,
         follower: Optional[PurePursuitFollower] = None,
+        control_latency_s: float = 0.0,
     ) -> None:
         if not specs:
             raise RouteSkillError("至少需要一段技能")
         self._specs = list(specs)
+        self._control_latency_s = float(control_latency_s)
         self._controller = RouteSkillController(
-            self._specs[0], generator=generator, follower=follower
+            self._specs[0],
+            generator=generator,
+            follower=follower,
+            control_latency_s=self._control_latency_s,
         )
         self._index = 0
         self._started = False
@@ -420,6 +432,7 @@ class RouteSkillSequence:
                     self._specs[self._index],
                     generator=self._controller.generator,
                     follower=self._controller.follower,
+                    control_latency_s=self._control_latency_s,
                 )
                 self._controller.start(ego)
                 self._started = True

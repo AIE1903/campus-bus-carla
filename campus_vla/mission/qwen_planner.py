@@ -15,7 +15,7 @@ from ..config import MISSION_MAX_DISTANCE_M, MISSION_MIN_DISTANCE_M
 from .planner import PlannerUnavailable
 from .schema import MissionRequest, PlannerOutput
 
-PROMPT_VERSION = "mission-prompt-v5"
+PROMPT_VERSION = "mission-prompt-v6"
 DEFAULT_MODEL_ID = "Qwen/Qwen2.5-VL-7B-Instruct"
 
 _REQUIRED_MODULES = ("torch", "transformers", "qwen_vl_utils", "PIL")
@@ -54,6 +54,8 @@ def _system_prompt(
         lines.append("可选 station_id：" + ", ".join(station_ids))
     if "follow_route" in allowed_skills or "stop_at_station" in allowed_skills:
         lines.append("路线任务可输出多个有序路线技能，但只能使用上面列出的 ID；站点任务完成后才执行下一段。")
+    if "stop_at_station" in allowed_skills:
+        lines.append("stop_at_station 已包含沿站点所属路线行驶；多站接驳只输出有序的 stop_at_station，不要额外添加 follow_route。")
     lines.extend([
         '输出 go_forward 时，skills 数组到这一项就结束，不得出现第二项。',
         '前进任务示例（用户：向前行驶50米，然后减速停下）：{"version": 1, "skills": [{"name": "go_forward", "distance_m": 50.0}]}',
@@ -77,7 +79,7 @@ class QwenMissionPlanner:
         *,
         model_revision: Optional[str] = None,
         device_map: Optional[str] = "auto",
-        max_new_tokens: int = 128,
+        max_new_tokens: int = 512,
         min_distance_m: float = MISSION_MIN_DISTANCE_M,
         max_distance_m: float = MISSION_MAX_DISTANCE_M,
     ) -> None:

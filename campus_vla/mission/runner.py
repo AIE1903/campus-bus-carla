@@ -12,7 +12,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from ..agent.loop import AgentLoop, ControlOverride
 from ..config import (
@@ -21,8 +21,10 @@ from ..config import (
     MISSION_PLAN_MAX_S,
     MISSION_POST_FAILURE_HOLD_S,
 )
-from ..vla.base import Action
+from ..temporal.history import ObservationHistory
+from ..vla.base import Action, Observation
 from .adapter import MissionAdapter
+from .campus_accept import plan_signature, signature_text
 from .executor import MissionExecutor, MissionSnapshot
 from .planner import PlannerUnavailable
 from .rule import MissionRule
@@ -95,14 +97,30 @@ def run_mission_session(
     stations: Any = None,
     route_generator: Any = None,
     route_follower: Any = None,
+    required_plan: Any = None,
+    tick_callback: Optional[Callable[[float], None]] = None,
+    bev_bridge: Any = None,
+    plan_history_frames: int = 1,
 ) -> Dict[str, Any]:
-    """跑一次任务会话；返回 ``mission`` 总结和底层 ``loop`` 统计。"""
+    """跑一次任务会话；返回 ``mission`` 总结和底层 ``loop`` 统计。
+
+    Args:
+        required_plan: 本次任务要求的计划（``ParsedMissionPlan``）。给了以后，
+            模型即使给出合法 JSON，只要技能身份序列不一致就不执行、判
+            ``plan_not_required`` 失败——校园验收靠它避免「执行了一条意外路线」。
+        tick_callback: 每个仿真步的额外回调（第三人称跟随等），不影响控制。
+        bev_bridge: 可选只读 BEV 桥；结果进入 Observation.extra，不驱动控制。
+        plan_history_frames: Qwen 规划前停车采集的前视历史帧数（1–4）。
+    """
     if max_plan_s <= 0.0:
         raise ValueError("规划超时必须为正数")
     if not math.isfinite(float(plan_late_grace_s)) or plan_late_grace_s < 0.0:
         raise ValueError("迟到规划收尾窗口必须是非负有限数")
     if max_duration_s <= 0.0 or post_failure_hold_s <= 0.0:
         raise ValueError("运行时长/失败保持时间必须为正数")
+    if not 1 <= int(plan_history_frames) <= 4:
+        raise ValueError("规划历史帧数必须在 1–4 之间")
+    plan_history_frames = int(plan_history_frames)
     if not instruction or not isinstance(instruction, str):
         raise ValueError("任务 instruction 必须是非空字符串")
 
@@ -124,19 +142,46 @@ def run_mission_session(
         stations=stations,
         route_generator=route_generator,
         route_follower=route_follower,
+        route_control_latency_s=max_observation_age_s,
     )
 
-    # 1) 规划前先 hold 一帧，拿到带观测身份的当前图；车辆不动。
-    pre = env.tick(_STOP)
-    pre_obs = "obs-mission-preplan-000001"
-    recorder.write(pre, _STOP, decision={
-        "action_source": "mission_preplan_hold",
-        "observation_id": pre_obs,
-        "observation_timestamp": pre.timestamp,
-        "watchdog_reason": None,
-        "mission_id": mission_id,
-        "mission_state": MissionState.WAITING_FOR_PLAN.value,
-    })
+    # 1) 规划期间保持停车；多图模式逐帧保存真实前视历史，不能重复同一张图。
+    requires_image = getattr(planner, "requires_image", False)
+    if plan_history_frames > 1 and not requires_image:
+        raise ValueError("只有需要图像的规划器才能启用规划历史帧")
+    read_planning_image = getattr(env, "planning_observation", None)
+    history = (
+        ObservationHistory(max_observations=plan_history_frames)
+        if plan_history_frames > 1 else None
+    )
+    history_image_files: list[str] = []
+    sensor_frame = None
+    capture_count = plan_history_frames if requires_image else 1
+    for capture_index in range(capture_count):
+        if requires_image and callable(read_planning_image):
+            pre, sensor_frame, observation_timestamp = read_planning_image(_STOP)
+        else:
+            pre = env.tick(_STOP)
+            observation_timestamp = float(pre.timestamp)
+            ego_state = getattr(pre, "ego_state", None)
+            sensor_frame = getattr(ego_state, "frame", None)
+        pre_obs = "obs-mission-preplan-%06d" % (capture_index + 1)
+        recorder.write(pre, _STOP, decision={
+            "action_source": "mission_preplan_hold",
+            "observation_id": pre_obs,
+            "observation_timestamp": observation_timestamp,
+            "watchdog_reason": None,
+            "mission_id": mission_id,
+            "mission_state": MissionState.WAITING_FOR_PLAN.value,
+        })
+        if history is not None:
+            history.append(Observation(
+                timestamp=float(observation_timestamp),
+                frame=pre.frame,
+                speed_mps=float(pre.speed_mps),
+                instruction=instruction,
+                extra={"observation_id": pre_obs, "sensor_frame": sensor_frame},
+            ), observation_id=pre_obs)
     allowed_skills = ["go_forward", "stop"]
     if routes is not None:
         allowed_skills.append("follow_route")
@@ -146,7 +191,7 @@ def run_mission_session(
         mission_id=mission_id,
         instruction=instruction,
         observation_id=pre_obs,
-        observation_timestamp=float(pre.timestamp),
+        observation_timestamp=observation_timestamp,
         frame=pre.frame,
         route_progress_m=float(pre.progress_m),
         speed_mps=float(pre.speed_mps),
@@ -154,6 +199,7 @@ def run_mission_session(
         allowed_skills=tuple(allowed_skills),
         route_ids=tuple(routes.ids()) if routes is not None else (),
         station_ids=tuple(stations.ids()) if stations is not None else (),
+        history=history.batch() if history is not None else None,
         min_distance_m=parser.min_distance_m,
         max_distance_m=parser.max_distance_m,
     )
@@ -161,7 +207,14 @@ def run_mission_session(
     image_file: Optional[str] = None
     planning_error: Optional[str] = None
     try:
-        if getattr(planner, "requires_image", False):
+        if history is not None:
+            for index, entry in enumerate(request.history.entries, 1):
+                history_image_files.append(recorder.save_mission_image(
+                    entry.observation.frame,
+                    f"{mission_id}_preplan_{index:02d}",
+                ))
+            image_file = history_image_files[-1]
+        elif requires_image:
             image_file = recorder.save_mission_image(
                 pre.frame, f"{mission_id}_preplan"
             )
@@ -179,10 +232,13 @@ def run_mission_session(
         mission_id=mission_id,
         instruction=instruction,
         observation_id=pre_obs,
-        observation_timestamp=float(pre.timestamp),
+        observation_timestamp=observation_timestamp,
+        sensor_frame=sensor_frame,
         route_progress_m=request.route_progress_m,
         speed_mps=request.speed_mps,
         image_file=image_file,
+        history_image_files=history_image_files,
+        history=(request.history.metadata() if request.history is not None else None),
         planner=planner_desc,
         max_plan_s=max_plan_s,
     )
@@ -320,9 +376,11 @@ def run_mission_session(
             decode_config=output.decode_config,
             cuda_max_memory_mb=output.cuda_max_memory_mb,
             input_metadata=output.input_metadata,
+            history_image_files=history_image_files,
         )
 
     validated = None
+    required_mismatch: Optional[Dict[str, Any]] = None
     if planning_error is None and output is not None:
         try:
             parsed = parser.parse(output.text)
@@ -356,38 +414,65 @@ def run_mission_session(
                 raw_text=raw_text,
             )
         else:
-            try:
-                executor.submit(
-                    validated,
-                    start_progress_m=request.route_progress_m,
-                    now_s=float(env.world_time),
-                    ego_state=getattr(pre, "ego_state", None),
-                )
-            except Exception as exc:  # noqa: BLE001 - 状态机异常也必须停车留痕
-                planning_error = (
-                    f"mission_state_error: {type(exc).__name__}: {exc}"
-                )
-                executor.fail("mission_state_error", now_s=float(env.world_time))
-                _record(
-                    recorder,
-                    "plan_rejected",
-                    mission_id=mission_id,
-                    error_code="mission_state_error",
-                    error=str(exc),
-                    raw_text=raw_text,
-                )
-            else:
-                _record(
-                    recorder,
-                    "plan_accepted",
-                    mission_id=mission_id,
-                    plan=validated.as_dict(),
-                    image_file=image_file,
-                    route_progress_m=request.route_progress_m,
-                    speed_mps=request.speed_mps,
-                    plan_latency_ms=plan_latency_ms,
-                    plan_observation_age_s=max(
-                        0.0, accepted_at_s - request.observation_timestamp
+            # 要求的计划与模型计划不一致：不执行，保持停车并判失败。
+            # 这里比较的是「技能身份序列」，不比 dwell／半径等默认参数。
+            if required_plan is not None:
+                actual_sig = plan_signature(validated.payload)
+                required_sig = plan_signature(required_plan)
+                required_plan_matches = actual_sig == required_sig
+                if not required_plan_matches:
+                    required_mismatch = {
+                        "required": signature_text(required_sig),
+                        "actual": signature_text(actual_sig),
+                    }
+                    planning_error = "plan_not_required"
+                    executor.reject("plan_not_required", now_s=float(env.world_time))
+                    _record(
+                        recorder,
+                        "plan_rejected",
+                        mission_id=mission_id,
+                        error_code="plan_not_required",
+                        error=(
+                            "模型计划与本次任务要求的路线／站点顺序不一致："
+                            f"{required_mismatch['actual']} != {required_mismatch['required']}"
+                        ),
+                        required_plan=required_sig,
+                        actual_plan=actual_sig,
+                        raw_text=raw_text,
+                    )
+            if required_mismatch is None:
+                try:
+                    executor.submit(
+                        validated,
+                        start_progress_m=request.route_progress_m,
+                        now_s=float(env.world_time),
+                        ego_state=getattr(pre, "ego_state", None),
+                    )
+                except Exception as exc:  # noqa: BLE001 - 状态机异常也必须停车留痕
+                    planning_error = (
+                        f"mission_state_error: {type(exc).__name__}: {exc}"
+                    )
+                    executor.fail("mission_state_error", now_s=float(env.world_time))
+                    _record(
+                        recorder,
+                        "plan_rejected",
+                        mission_id=mission_id,
+                        error_code="mission_state_error",
+                        error=str(exc),
+                        raw_text=raw_text,
+                    )
+                else:
+                    _record(
+                        recorder,
+                        "plan_accepted",
+                        mission_id=mission_id,
+                        plan=validated.as_dict(),
+                        image_file=image_file,
+                        route_progress_m=request.route_progress_m,
+                        speed_mps=request.speed_mps,
+                        plan_latency_ms=plan_latency_ms,
+                        plan_observation_age_s=max(
+                            0.0, accepted_at_s - request.observation_timestamp
                     ),
                 )
 
@@ -443,6 +528,14 @@ def run_mission_session(
         nonlocal pause_triggered, pause_started, resume_done
         if runtime is not None:
             runtime.update(sim_time)
+        if bev_bridge is not None:
+            bev_bridge.update()
+        if tick_callback is not None:
+            # 第三人称跟随只摆相机，不参与控制；异常也不该打断验收。
+            try:
+                tick_callback(sim_time)
+            except Exception:  # noqa: BLE001 - 视角失败不影响任务安全
+                pass
         if (
             pause_at_m is not None
             and not pause_triggered
@@ -469,6 +562,7 @@ def run_mission_session(
         max_observation_age_s=max_observation_age_s,
         on_tick=on_tick,
         control_override=mission_override,
+        observation_context=(bev_bridge.context if bev_bridge is not None else None),
         initial_action=Action(
             throttle=0.0,
             brake=1.0,
@@ -540,6 +634,10 @@ def run_mission_session(
         "realtime_vlm": getattr(planner, "planner_type", None) == "qwen",
         "instruction": instruction,
         "image_file": image_file,
+        "history_image_files": history_image_files,
+        "plan_history": request.history.metadata() if request.history is not None else None,
+        "planning_sensor_frame": sensor_frame,
+        "planning_observation_timestamp": observation_timestamp,
         "raw_text": raw_text,
         "parser_version": MISSION_PARSER_VERSION,
         "normalization": validated.normalization if validated is not None else None,
@@ -548,6 +646,12 @@ def run_mission_session(
             executor.plan.as_dict() if executor.plan is not None else None
         ),
         "plan_error": planning_error,
+        "required_plan": (
+            required_plan.canonical() if required_plan is not None else None
+        ),
+        "required_plan_matches": (
+            None if required_plan is None else required_mismatch is None and validated is not None
+        ),
         "plan_latency_ms": plan_latency_ms,
         "model_commit_hash": output.model_commit_hash if output is not None else None,
         "runtime_versions": output.runtime_versions if output is not None else None,
@@ -586,6 +690,7 @@ def run_mission_session(
             "max_distance_m": parser.max_distance_m,
             "max_plan_observation_age_s": validator.max_observation_age_s,
             "max_plan_s": max_plan_s,
+            "plan_history_frames": plan_history_frames,
             "plan_late_grace_s": float(plan_late_grace_s),
             "post_failure_hold_s": post_failure_hold_s,
             "max_inference_s": max_inference_s,
@@ -595,4 +700,8 @@ def run_mission_session(
         "planner": planner_desc,
     }
     _record(recorder, "summary", **mission_summary)
-    return {"mission": mission_summary, "loop": loop_stats}
+    return {
+        "mission": mission_summary,
+        "loop": loop_stats,
+        "bev": bev_bridge.summary() if bev_bridge is not None else None,
+    }

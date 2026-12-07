@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -491,6 +492,34 @@ def test_qwen_like_planner_records_source_image_and_model_identity(tmp_path: Pat
     assert env.progress_m >= 100.0
 
 
+def test_qwen_online_history_has_distinct_observations_and_saved_inputs(tmp_path: Path) -> None:
+    class HistoryPlanner(FakeQwenPlanner):
+        def plan(self, request):
+            self.request = request
+            return _json_output('{"version": 1, "skills": [{"name": "stop"}]}')
+
+    planner = HistoryPlanner()
+    env, recorder, result = _run(tmp_path, planner, plan_history_frames=3)
+    history = planner.request.history
+    assert history is not None and len(history.entries) == 3
+    ids = [entry.observation_id for entry in history.entries]
+    timestamps = [entry.observation.timestamp for entry in history.entries]
+    assert len(set(ids)) == 3
+    assert all(left < right for left, right in zip(timestamps, timestamps[1:]))
+    assert history.entries[-1].observation_id == planner.request.observation_id
+    mission = result["mission"]
+    assert mission["plan_history"]["history_length"] == 3
+    assert len(mission["history_image_files"]) == 3
+    assert all((recorder.dir / path).is_file() for path in mission["history_image_files"])
+    assert all(action.brake == 1.0 for action in env.applied[:3])
+    assert mission["mission_config"]["plan_history_frames"] == 3
+
+
+def test_json_planner_rejects_fake_multi_image_mode(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="规划历史帧"):
+        _run(tmp_path, StopPlanner(), plan_history_frames=2)
+
+
 def test_stop_skill_succeeds_without_moving(tmp_path: Path) -> None:
     env, _, result = _run(tmp_path, StopPlanner())
     mission = result["mission"]
@@ -624,6 +653,7 @@ def test_route_plan_runs_through_executor_adapter_and_multiple_stops(tmp_path: P
         "station:stop_20", "station:stop_60", "route:synthetic_curve"
     ]
     assert [item["leg_index"] for item in mission["route_history"]] == [0, 1, 2]
+    assert mission["mission_config"]["route_control_latency_s"] == pytest.approx(10.0)
     assert any(abs(action.steer) > 0.01 for action in env.applied)
 
     frames = [
@@ -633,6 +663,9 @@ def test_route_plan_runs_through_executor_adapter_and_multiple_stops(tmp_path: P
     assert any(frame["route_state"] == "dwelling" for frame in frames)
     assert any(frame["steer_authority"] == "route_follower" for frame in frames)
     assert any(abs(frame["lateral_m"] or 0.0) > 0.0 for frame in frames)
+    final_leg = [frame for frame in frames if frame["route_leg_index"] == 2]
+    assert final_leg
+    assert all(frame["route_control_latency_s"] == pytest.approx(10.0) for frame in final_leg)
     events = [
         json.loads(line)
         for line in (recorder.dir / "missions.jsonl").read_text(encoding="utf-8").splitlines()

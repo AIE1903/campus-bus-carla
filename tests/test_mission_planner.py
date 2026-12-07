@@ -87,7 +87,7 @@ def test_qwen_plan_uses_fake_generation_and_records_identity() -> None:
     assert output.model_revision == "rev-1"
     assert output.prompt_version == PROMPT_VERSION
     assert output.planner_type == "qwen"
-    assert output.decode_config == {"do_sample": False, "max_new_tokens": 128}
+    assert output.decode_config == {"do_sample": False, "max_new_tokens": 512}
 
 
 def test_qwen_plan_records_actual_commit_and_runtime_versions() -> None:
@@ -132,6 +132,7 @@ def test_qwen_prompt_only_offers_injected_route_and_station_ids() -> None:
     assert "campus_loop" in prompt
     assert "gate, library" in prompt
     assert "不输出坐标" in prompt
+    assert "不要额外添加 follow_route" in prompt
 
 
 def _history_request():

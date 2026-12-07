@@ -263,6 +263,7 @@ def test_describe_covers_every_parameter_that_changes_decisions() -> None:
         "require_confirmed_for_stop",
         "near_recheck_s",
         "near_recheck_speed_mps",
+        "prediction",
     }
 
 

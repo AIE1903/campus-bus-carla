@@ -1,0 +1,25 @@
+# 校园验收（阶段 C/D）空路路线任务：Undergarden 完整下园图 + 12 m 校巴。
+#
+# 地图不写在场景里：CARLA 自定义地图靠服务端启动参数指定，客户端 load_world
+# 找不到自定义短名。所以验收前必须先人工看到下园画面，再用 --campus-accept
+# 让 run_mission.py 在启动后硬检查实际地图名是 undergarden_real。
+#
+# 路线库／站点库不在这里：它们由 scripts/run_undergarden_shuttle_bus.py
+# --export-only 在真实地图上导出，带 version/source/文件哈希后经
+# --routes／--stations 注入。场景只负责起点、车辆和「路上有没有东西」。
+name: campus_route_open
+description: Undergarden 空路校园路线任务（起点 Road 16 / lane 1 / s 317），用于 Qwen＋Pure Pursuit＋站点 dwell 验收
+route_length_m: 0
+ego:
+  blueprint: vehicle.aie1903.campusbus
+  initial_speed_mps: 0
+  spawn_xodr:
+    road_id: 16
+    lane_id: 1
+    s: 317
+    # 12 m 校巴原点在车体中心，1.15 m 会让车身嵌进路面（实测 240 s 仅 0.02 m/s、
+    # 577 碰撞帧）；2.30 m 实测可正常落地行驶，不要改回去见 12-06 实跑记录 §8。
+    height_m: 2.30
+targets: []
+expect:
+  collision: false

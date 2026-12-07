@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -28,6 +29,34 @@ from campus_vla.bev import (
 from campus_vla.bev.render import write_bev_svg
 from campus_vla.perception.yolo import Detection
 from campus_vla.recorder import Recorder
+
+
+def test_surround_spawn_preserves_all_targets_after_collision(monkeypatch):
+    from campus_vla.sim import scenario, world
+    from scripts.run_bev import prepare_scene
+
+    def make_env(**kwargs):
+        index = kwargs["ego_spawn"]["spawn_index"]
+        env = SimpleNamespace(index=index, closed=False)
+        env.close = lambda: setattr(env, "closed", True)
+        env.world = SimpleNamespace(get_map=lambda: SimpleNamespace(get_spawn_points=lambda: [0, 1]))
+        created.append(env)
+        return env
+
+    def build(env, spec):
+        assert len(spec["targets"]) == 4
+        if env.index == 0:
+            raise world.TargetSpawnCollision("left target collides")
+        return "runtime"
+
+    created = []
+    monkeypatch.setattr(world, "CarlaEnv", make_env)
+    monkeypatch.setattr(scenario, "build", build)
+    args = SimpleNamespace(scenario="bev_surround", spawn_index=None, spawn_attempts=24,
+                           town="Town10HD_Opt", no_render=False)
+    env, runtime, index, rejected = prepare_scene(args, {"targets": [{}, {}, {}, {}]}, ())
+    assert created[0].closed and env is created[1] and runtime == "runtime"
+    assert index == 1 and rejected == [{"index": 0, "error": "left target collides"}]
 
 
 def _spec(
