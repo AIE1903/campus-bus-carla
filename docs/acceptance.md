@@ -2,6 +2,7 @@
 
 一份配置：`configs/acceptance.yaml`。三种决策入口只换命令，不换场景、不换参数。
 跑批器：`scripts/run_acceptance.py`；汇总：`scripts/collect_acceptance.py`。
+**队友操作手册（命令/输出/判读/排错）：`docs/acceptance-manual.md`。**
 
 ## 1. 三种入口与执行模式
 
