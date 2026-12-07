@@ -209,9 +209,9 @@ python scripts/replay_temporal.py runs/<run_id>   # 测量快照 → Track／规
 `summary.json.source_config_verified` 用 `true／false／null` 区分同配置、配置不一致和旧日志
 未记录配置；默认构造参数不会被静默当成“已验证同配置”。
 
-图像由**单写线程**落盘，不占控制循环：20 Hz 下同步写 PNG 会阻塞 tick、把
-`observation_age` 推高并自己触发 `stale_observation`。队列满时丢图并计数，
-`summary.json.image_writer` 与 `events.jsonl` 的 `image_writer_summary` 都会留下记录。
+图像由**单写线程＋有界队列**落盘。队列满时默认施加背压，保证已提交的验收图像
+全部写入；`summary.json.image_writer` 记录背压等待次数与耗时。只有显式设置单次
+写队列等待超时的调用才允许丢图，此时会在计数和 `events.jsonl` 中留下异常记录。
 默认 `run_id` 只到秒，目录已存在时自动改成 `<run_id>_2`，**不会**把两段日志写进同一个
 `frames.jsonl`。
 
@@ -243,7 +243,8 @@ scripts/run_demo.py              入口
   ├── campus_vla/temporal/       无训练时序支持
   │     tracking.py   类别＋IoU＋地面位置关联、短窗中位数、Track 快照
   │     rule.py       检测测量后的独立时序规则
-  │     history.py    工作包 B 通用模型观测历史（已接 Qwen 离线多图输入）
+  │     history.py    工作包 B 通用模型观测历史（离线对照＋在线可选输入）
+  │     prediction.py Track 历史的自车相对短时匀速预测（只读）
   │
   ├── campus_vla/bev/            六路目标级几何 BEV（真实结果待验收）
   │     contracts.py  相机／帧／自车位姿契约
@@ -253,6 +254,8 @@ scripts/run_demo.py              入口
   │     rig.py        六路挂载骨架、朝向校验与帧组组装
   │     render.py     JSON 对应的 SVG 展示
   │     runtime.py    同帧筛选后逐路检测、异常留痕与真值评估
+  │     history.py    每路历史环与可组装帧枚举
+  │     observation.py 只读 BEV → Agent Observation.extra
   │
   ├── campus_vla/agent/          异步运行与失效保护
   │     loop.py       主循环：hold-last + watchdog
@@ -332,7 +335,10 @@ recorder.write(result, action, decision)
 不是已验证最优参数；参数与完整语义见 [`docs/decision-foundation.md`](docs/decision-foundation.md) §6。
 
 每次 `Action.meta` 保存完整测量、Track ID、命中／丢失、原始历史、滤波值、选中 Track
-和恢复来源。对含 `measurements` 的历史推理，可直接做纯 CPU 结构化重放：
+和恢复来源。`temporal/prediction.py` 另对 Track 原始相对测量做最小二乘匀速外推，
+默认输出 0.5/1.0/1.5/2.0 s 的相对距离与横向位置；坐标包含自车运动影响，不能解释为
+世界坐标障碍物速度，首版只读、不直接改变刹车。预测配置和结果同样进入记录与重放。
+对含 `measurements` 的历史推理，可直接做纯 CPU 结构化重放：
 
 ```powershell
 python scripts/replay_temporal.py runs/<run_id>
@@ -352,16 +358,17 @@ CLI 确定性已有离线测试；单帧／时序真实场景对照仍未运行�
 有效推理观测，并记录实际 ID、时刻、相对时间和长度；重复／乱序时间被拒绝，`reset()`
 清除图片、时间和 ID 序列。`yolo_temporal_rule` 已实际消费它（维护历史并把
 `history_length`／ID／相对时间写进 `Action.meta`，观测 ID 与 `frames.jsonl` 对齐），
-`yolo_temporal_rule` 的决策仍是单帧；Qwen 任务规划器现已能显式消费 2–4 帧历史，记录图像顺序、ID、相对时间和输入元数据。离线评估支持同模型 single／history 配对、动态标签、计划胜平负、延迟和显存对照，但**尚未运行真实连续帧 Qwen 对照**，因此没有动态收益或在线多图闭环结论。VLA 侧仍待 A／D 提供适配器。
+`yolo_temporal_rule` 的决策仍是单帧；Qwen 任务规划器可显式消费 2–4 帧历史，记录图像顺序、ID、相对时间和输入元数据。离线评估支持同模型 single／history 配对、动态标签、计划胜平负、延迟和显存对照。在线任务入口新增 `--plan-history-frames 2..4`：规划前持续 STOP，逐帧采集并保存真实前视历史，默认仍为单图。该接线尚未做真实 CARLA 延迟／资源验收，也没有动态收益结论；模型反馈重规划不在其内。
 
 ### 六路 BEV 运行入口
 
 ```powershell
 python scripts/verify_bev_rig.py --frames 60 --json-out runs/bev_rig.json
 python scripts/run_bev.py --scenario bev_surround --frames 30 --record-images --svg
+python scripts/record_vla_log.py --scenario straight_static --duration 60 --record-hz 10
 ```
 
-`run_bev.py` 使用 `bus-proposed-v2` 提案外参，先精确同帧筛选再逐路 YOLO，写 `bev/samples.jsonl`、可选 PNG／SVG、真值匹配和耗时摘要；缺帧或单路检测异常不会输出“完整融合”。它仍是独立感知／评估分支，本分支尚未执行真实六路验收。
+`run_bev.py` 使用 `bus-proposed-v2` 提案外参，先精确同帧筛选再逐路 YOLO，写 `bev/samples.jsonl`、可选 PNG／SVG、真值匹配和耗时摘要；缺帧或单路检测异常不会输出“完整融合”。`record_vla_log.py` 复用每路历史环，按历史帧自身时间与同帧位姿落盘，默认背压而非丢图。任务主链可另加 `--bev-readonly`，把融合结果写进 `Observation.extra["bev"]` 和 `inferences.jsonl`，但明确不参与控制。真实六路验收仍未执行。
 
 ---
 
@@ -409,7 +416,7 @@ Undergarden registry 用 `scripts/run_undergarden_shuttle_bus.py --export-only -
 离线计划评估用 `evidence_mode=static_saved/qwen_live` 区分预填文本与实际模型调用；
 `--strict` 校验结构／图像配对，`--require-visual` 进一步要求真实 Qwen 视觉证据。
 
-**当前边界**：直道、路线／多站执行链和纯 Python 测试已完成，路线有多站平面 FakeEnv 端到端证据；2026-12-05 已做真实 Qwen 离线对照，直接距离计划的重复 `stop` 经 `mission-parser-v2` 精确归一化后为 **5/5**，多图只有空路输入证据。没有运行真实 CARLA，不能宣称 100 m 闭环、真实停准、占道视觉反事实或动态多图收益已经验收。完整契约、状态表、记录字段和未实现项见
+**当前边界**：2026-12-06 真实 Undergarden＋12 m 校巴＋Qwen 的 c01 已跑到两站 `SUCCEEDED`、零碰撞，但因丢图和未声明监督介入仍判验收 FAIL；c02 原文在 128 token 处截断。2026-12-07 已修背压、显式保护声明、UTF-8 日志、512 token 预算与多站 prompt，并补齐六路录制、只读 BEV、在线多图和相对轨迹预测接线；这些修改只有 **429 项纯 Python 测试**证据，必须经真实 CARLA／Qwen 复测后才能宣称验收通过或动态收益。完整契约、状态表、记录字段和未实现项见
 [`docs/mission-agent.md`](docs/mission-agent.md)。
 
 ---

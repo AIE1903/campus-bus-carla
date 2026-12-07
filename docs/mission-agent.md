@@ -1,7 +1,8 @@
 # VLM 自然语言任务 Agent（第一版）
 
-**状态：离线实现与 2026-12-05 真实 Qwen 离线对照已完成；未运行 CARLA。**
-文中的 100 m、停稳和超调都是待云端/GPU 联调验收的目标，不是已取得的闭环结果。
+**状态：已在 Windows 的 `Town10HD_Opt` 验证 JSON 任务、watchdog 恢复和真实 Qwen 在线 100 m 目标任务。**
+
+2026-12-06 最新 `agentfix0754` 实机批次为 **8/9**：Qwen 空路用例在 `--max-plan-s 240` 下到达 100 m 目标并停稳，最终进度 100.4 m，零碰撞；默认 30 s 的矩阵曾因首次加载耗时而超时。占道 Qwen 用例的原始计划仍为 `go_forward(100)`，由 YOLO 安全层在约 32.1 m 处拦停并保持 `BLOCKED`，零碰撞，但严格视觉计划判定仍失败。上述结果不能替代路线、六路 BEV 或模型动态收益验收。
 公共字段（`route_progress_m`、`missions.jsonl`、逐帧任务字段）仍需 B／仿真／D 审查。
 
 2026-12-05 真实 Qwen 结果：同一图像、指令和 strict 判定下，`mission-prompt-v3/v4/v5` 的语言用例分别只有 **1/5、2/5、2/5** 计划正确；直接 `go_forward` 任务仍会把冗余 `stop` 追加为第二项并被旧解析器拒绝。v5 的真实 Town10 单图／四图对照为 **2/2 计划正确、1/1 输入对照有效**，但序列是空路，双方无胜负，不能据此宣称动态避障收益。随后用户同意试做 `mission-parser-v2`，仅对上述精确冗余形式做版本化归一化；真实同输入复测为 **5/5 计划正确**，其中 3 个重复 `stop` 输出被明确记录为 `redundant_terminal_stop_removed`。真实 Qwen 复测仍未执行 CARLA，旧 schema 的静默放宽未被采用。
@@ -28,8 +29,8 @@ MissionRule 任务动作 ＋ 现有 YOLO＋规则障碍动作 → 取更保守�
 - `go_forward`/`stop` 是任务技能；`pause/resume/abort` 是外部监督命令，模型不能生成 `resume`。
 - `--planner json` 是显式结构化对照/回退，run 会标成 `planner_type=json`、`realtime_vlm=false`；
   同一个 run 不会静默切换规划器。
-- 直道任务保持单前视、单技能；路线任务已接有序 `follow_route`／`stop_at_station`、真实位姿反馈和 dwell 后起步，但目前只有平面 FakeEnv 端到端证据，真实 CARLA 路线仍待验收。
-- 多图离线输入／对照机制已实现；真实动态对照、在线多图、真实六路 BEV 结果和模型反馈重规划仍不在当前已验证路径中。
+- 直道任务保持单前视、单技能；路线任务已接有序 `follow_route`／`stop_at_station`、真实位姿反馈和 dwell 后起步。Town10 已有真实试跑，但出现 stale 超时与末端冲线失败，路线验收尚未通过。
+- 多图离线输入／对照机制已实现；真实行人进入／离开走廊对照仅两组，单图与四图各胜一次，不能证明稳定收益。2026-12-07 已新增 `--plan-history-frames 2..4` 在线采集接线，但尚未做真实 CARLA 延迟／资源复测；模型反馈重规划仍未接入。BEV 可经 `--bev-readonly` 进入 Agent 观测和记录，真实六路与写盘仍待复测。
 
 ## 2. 计划 schema
 
@@ -66,7 +67,7 @@ MissionRule 任务动作 ＋ 现有 YOLO＋规则障碍动作 → 取更保守�
 | `WAITING_FOR_PLAN` | 新任务，尚无合法计划 | 保持 STOP；合法 go→`READY`；stop→`STOPPING`；解析失败→`REJECTED`；规划异常/超时→`FAILED` |
 | `READY` | 计划合法，等待有效观测 | 障碍不阻断→`EXECUTING`；阻断→`BLOCKED`；暂停→`PAUSED`；中止→`ABORTED` |
 | `EXECUTING` | 执行相对距离任务 | 到目标→`STOPPING`；底层 STOP→`BLOCKED`；暂停/中止 |
-| `BLOCKED` | 障碍或安全状态阻止继续 | 目标不变；障碍解除且有新观测→`EXECUTING` |
+| `BLOCKED` | 障碍或安全状态阻止继续 | 目标不变；障碍持续解除达到 `obstacle_clear_hold_s`→`EXECUTING`，期间重新检出会重新计时 |
 | `STOPPING` | 到目标、stop 技能或中止 | 持续 STOP；停稳保持满足→`SUCCEEDED` |
 | `PAUSED` | 明确监督命令 | 保持 STOP；仅合法 `resume` 且安全条件满足才回原状态/`BLOCKED` |
 | `SUCCEEDED/REJECTED/ABORTED/FAILED` | 终态 | 保持 STOP；新任务必须新 `mission_id` |
@@ -77,6 +78,7 @@ MissionRule 任务动作 ＋ 现有 YOLO＋规则障碍动作 → 取更保守�
 - 停稳阈值、保持时间、距离上下界是**暂定工程值**，D／仿真冻结前只报告原始值，不宣称精确停在 100 m。
 - 直道 `progress_m` 是前向投影，不是弯道弧长；回退时保持 STOP 并记录，不用回退值推进。
 - 路线任务使用路线弧长投影，并在任务状态内另记 `driving/arriving/dwelling/done`、段号和 dwell 剩余。只有投影到末端且实际目标距离也在判定半径内才算到站；全部路线段完成后再经停稳保持进入 `SUCCEEDED`。车辆累计里程继续单独记录。
+- 路线末段允许速度额外扣除 `speed × route_control_latency_s` 的延迟行驶余量；运行器将其设为 `max_observation_age_s`，并写入任务配置和逐帧字段。到达半径不变，停稳后冲线超界仍失败。
 
 ## 4. 控制合成
 
@@ -170,8 +172,14 @@ python scripts/run_mission.py --scenario mission_free_100 `
 - `--planner json` 必须给 `--mission-file`；文件不存在启动前退出 2。
 - `--planner qwen` 必须给 `--instruction`；缺 `torch/transformers/qwen-vl-utils` 启动前退出 2，
   提示安装 [`requirements-qwen.txt`](../requirements-qwen.txt)，不静默换 JSON。
-- 规划前先 `env.tick(STOP)` 并写一帧 `action_source=mission_preplan_hold`；规划超时/异常后
-  车辆保持 STOP 跑 `--hold-s` 秒，留下「没有移动」的证据。
+- 校园验收另有三项：`--campus-accept`（地图必须是 `undergarden_real`、车辆必须是校巴、
+  规划器必须是 qwen、不得带 `--mission-file`，不满足启动后退出 3）、`--required-plan`
+  （模型计划与本次要求的路线／站点顺序不一致时保持停车并判 `plan_not_required`）、
+  `--follow`（窗口第三人称跟随，录屏用）。完整口径、断言与证据流程见
+  [`campus-acceptance.md`](campus-acceptance.md)。
+- 规划前先以 STOP 采集前视图并写 `action_source=mission_preplan_hold`；默认一帧，
+  `--plan-history-frames 2..4` 时逐帧采集严格递增的观测 ID／时刻并保存全部依据图。
+  规划超时/异常后车辆保持 STOP 跑 `--hold-s` 秒，留下「没有移动」的证据。
 - `AgentLoop` 用 `initial_action=STOP` 起步；结束条件用执行器终态，不用 `runtime.completed`。
 - `--pause-at-m`/`--resume-after-s` 是受控测试钩子（`source=supervisor_cli`），用于 P1-M06。
 - **暂停/中止不是只改状态标签**：`AgentLoop` 的 `control_override` 在每次实际 tick 前和采用异步
@@ -187,7 +195,7 @@ python scripts/run_mission.py --scenario mission_free_100 `
   不执行迟到计划；仍未结束时明确写 `plan_worker_left_running`。当前仍是 Python 线程，
   `os._exit` 只是 CLI 兜底，**不是进程隔离或生命周期管理**。
 
-Qwen 注意：当前 `mission-prompt-v5` 明确非路线计划只能有一项技能，`go_forward` 已包含到目标后的减速、停车与停稳确认，不得在它后面再追加 `stop`；schema 仍按原规则严格拒绝重复技能，不通过放宽解析来掩盖模型输出问题。
+Qwen 注意：当前 `mission-prompt-v6` 明确非路线计划只能有一项技能，`go_forward` 已包含到目标后的减速、停车与停稳确认，不得在它后面再追加 `stop`；多站接驳只输出有序 `stop_at_station`，不额外添加 `follow_route`。默认 `max_new_tokens=512`，避免四站计划在 128 token 处截断；schema 仍严格校验，不做 JSON 修补或放宽解析。
 权重在首次 `plan()` 时加载（可能包含下载），会计入 `--max-plan-s`；建议先在目标机器预热
 缓存，否则首次运行可能按规划超时处理并保持停车。模型不可用、显存不足或输出异常都不会触发
 JSON 回退，必须另起 `--planner json` run 并单独标记。
@@ -217,6 +225,9 @@ M01／M02／M06／M07 要求任务成功且无碰撞，并核对实际计划；M
 两例都正确才算反事实配对通过；M05 用 1 ms 规划时限强制真实规划器超时，要求 `FAILED`、
 `plan_error=plan_timeout` 且零位移；M08 保留行人场景完成或超时结果，但要求无碰撞且有实际推理记录。
 `--suite agent` 仍是 M01／M06 快速 JSON smoke，`--suite qwen` 仍是 M02 单项，二者都不代表完整矩阵。
+矩阵的 `--max-plan-s` 可给普通 Qwen 用例指定包含首次模型加载的墙钟上限。M05 始终使用 1 ms。
+批次开始及每例结束时都会写 `manifest.json`，其中 `status` 和 `active_case` 可区分完整结果与中断记录。
+M04 的 `visual_counterfactual` 单列模型计划和安全终态。对于占道，`BLOCKED` 且以 `obstacle_stop` 零碰撞停车属于安全通过，视觉计划仍按预期的 `stop` 严格判定。
 
 ## 7. 离线评估
 
@@ -255,25 +266,28 @@ python scripts/eval_mission_plans.py --cases <cases.jsonl> --planner qwen --out 
 - 同一 `comparison_id` 必须恰好包含 single／history 两个成员，当前图像指纹、任务和期望一致；历史帧内容不得重复。
 - `model_input_ok` 要求实际返回的输入元数据与请求一致；静态预填文本只能得到 `structural_ok`，不能得到真实模型对照证据。
 - 结果分列双方计划、延迟、显存、`history_plan_win／single_plan_win／both_plan_ok`。`--require-dynamic` 要求真实 Qwen 输入证据与动态标签齐全，**不要求多图必须胜出**，负收益同样保留。
-- 2026-12-05 已完成真实 Town10 单图／四图离线输入对照，双方计划相同且输入元数据有效；该序列无动态障碍，因此仍没有动态收益结论，在线低频多图重规划也尚未接入。
+- 2026-12-05 已完成真实 Town10 单图／四图离线输入对照，双方计划相同且输入元数据有效；该序列无动态障碍，因此仍没有动态收益结论。2026-12-07 的在线多图开关只负责规划前一次性采集，不是模型反馈重规划，且尚未经过真实延迟／资源验收。
 
 ## 8. 验证边界
+
+真实 CARLA 规划会在制动中等待晚于场景布置的前视图。计划事件记录相机帧号和实际采集时刻，便于核对空路与占道两次推理的输入。
 
 本地已完成：
 
 - schema/解析/校验、状态机、任务速度约束、保守合成、AgentLoop 反馈增量、Recorder 任务记录、
   JSON 规划器、FakeEnv 端到端、Qwen prompt/依赖边界、暂停/中止 override、规划迟到结果和
   反事实配对完整性，以及路线计划→执行器→适配器→实际动作的多站平面 FakeEnv 端到端测试。
-- `python -m pytest -q`：**373 passed, 1 warning**。
+- `PYTHONUTF8=1 python -m pytest -q`：**429 passed**；覆盖校园验收层、六路历史／录制、
+  只读 BEV、在线前视历史与相对轨迹预测。上述新增接线仍需真实 CARLA／Qwen 复测。
 - 2026-12-05 已实际加载 Qwen 并完成上述语言／单图／多图离线对照；未运行 CARLA、未产生真实 100 m 或占道视觉反事实结果。`mission-parser-v2` 的同输入复测为 **5/5 计划正确**，精确冗余归一化与回归用例均有本地和云端证据，公共契约审查仍待完成。
 
 仍需云端/GPU 或组内确认：
 
-- 官方图 M01–M08（JSON 100 m、实时 Qwen 100 m、障碍、视觉反事实、超时、暂停恢复、道外、行人）。
-- Qwen 在线 M02／M04、Windows＋NVIDIA 校园运行者、LG600/Undergarden 与公共运行时接入。
+- M04 占道的 Qwen 原始计划仍错误；保持严格失败，不通过修改断言或把安全层拦停冒充模型判断通过。
+- 本次 BEV 写盘背压与 route 延迟制动需在同一场景真实复测；校园 LG600 的 YOLO／Qwen 直道已跑通，但校园路线和 verified 站点仍未验收。
 - D 的停稳/超调/误停/保护介入口径；B＋C 的 Qwen、schema 与反事实样本冻结。
-- 公共字段审查；多图离线输入与对照机制已实现但无真实 Qwen 动态结果，在线多图和模型反馈重规划仍未接入；真实六路 BEV 运行结果另见 BEV 契约，仍待验收。
-- 路线／车站已接 schema、执行器、CLI、记录和 dwell 后起步，并有平面 FakeEnv 多站端到端用例；真实 CARLA 弯道、停准、多站路线和校园 verified 站点仍未验收。
+- 公共字段审查；真实动态单图／四图仅两组且各胜一次。在线多图与只读 BEV 已有代码接线，但模型反馈重规划仍未接入；真实六路指标、在线多图延迟／资源和写盘限制仍需实测。
+- 路线／车站已接 schema、执行器、CLI、记录和 dwell 后起步；真实 Town10 试跑已暴露 stale 与末段冲线问题，当前修复只有离线证据，真实弯道、停准、多站路线和校园 verified 站点仍待验收。
 
 ## 9. 公共契约增量
 

@@ -92,10 +92,10 @@ runs/<run_id>/
 - `run_id` 只精确到秒，同级目录已存在时改用 `<run_id>_2`、`_3`……并写
   `requested_run_id`、`run_id_renamed=true`；**不再向旧 run 追加**（同一 `frames.jsonl`
   里混两段日志会让重放和评估都无法分辨来源）。
-- `image_writer.mode=async_thread`、`max_pending_images`：图像由单写线程落盘。
-  20 Hz 控制循环里同步写 PNG 会阻塞 tick、把 `observation_age` 推高并自触发 stale。
-  队列满时**丢图并计数**，`close()` 写入 `image_writer_summary` 事件，`run_demo.py`
-  把它写进 `summary.json.image_writer`，丢图时打印警告。
+- `image_writer.mode=async_thread_backpressure`、`max_pending_images`：图像由单写线程落盘。
+  队列满时默认**等待并记录 backpressure 次数／耗时**，已提交图像不因慢盘静默丢失。
+  只有调用方显式给出等待超时才允许丢图；`close()` 对丢图、写盘错误或收尾不完整写入
+  `image_writer_summary` 事件，`run_demo.py` 把统计写进 `summary.json.image_writer`。
 - 三条 JSONL 每 1 s 墙钟刷盘，`close()` 再强制 flush；异常退出最多丢 1 s 日志。
 
 ### `inferences.jsonl`
