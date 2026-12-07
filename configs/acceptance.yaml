@@ -1,0 +1,137 @@
+# 三组验收用例的统一配置（2026-12-08 Pre）
+#
+# 同一份场景文件 + 同一组参数，三种决策入口只替换 --adapter / --planner。
+# 执行模式：
+#   carla_closed_loop  —— run_demo.py（rule / vla 若接入闭环）
+#   mission_json       —— run_mission.py --planner json（固定 JSON 计划，不依赖 Qwen）
+#   offline_replay     —— replay_vla_trajectory.py（VLA 只做离线回放，不闭环）
+version: 1
+
+schemes:
+  rule:
+    adapter: yolo_rule
+    mode: carla_closed_loop
+    command: >-
+      python scripts/run_demo.py --scenario {scenario} --adapter yolo_rule
+      --duration {duration} --run-id {run_id} {overrides}
+  vlm:
+    adapter: mission_agent
+    mode: mission_json
+    command: >-
+      python scripts/run_mission.py --scenario {scenario} --adapter yolo_rule
+      --planner json --mission-file {mission_file} --duration {duration} --run-id {run_id} {overrides}
+  vla:
+    adapter: unidrivevla
+    mode: offline_replay
+    command: >-
+      python scripts/replay_vla_trajectory.py --trajectory {trajectory}
+      --pose {pose} --out {out}
+    note: 需要一个已录制的六路帧 + 模型轨迹；没有轨迹时记 invalid(no_trajectory)
+
+cases:
+  # ---------------- 1. 遮挡横穿 2x2 ----------------
+  # 行人 offset 45 m；trigger_ego_progress_m = 45 - 触发距离
+  - id: cross_v3_d20
+    group: crossing
+    schemes: [rule]
+    scenario: occluded_pedestrian_recovery
+    duration: 35
+    overrides:
+      - ego.initial_speed_mps=3
+      - targets[1].trigger_ego_progress_m=25
+    expect: {collision: false, stopped_for_interaction: true, max_recovery_time_s: 5}
+  - id: cross_v3_d12
+    group: crossing
+    schemes: [rule]
+    scenario: occluded_pedestrian_recovery
+    duration: 35
+    overrides:
+      - ego.initial_speed_mps=3
+      - targets[1].trigger_ego_progress_m=33
+    expect: {collision: false, stopped_for_interaction: true, max_recovery_time_s: 5}
+  - id: cross_v5_d20
+    group: crossing
+    schemes: [rule]
+    scenario: occluded_pedestrian_recovery
+    duration: 35
+    overrides:
+      - ego.initial_speed_mps=5
+      - targets[1].trigger_ego_progress_m=25
+    expect: {collision: false, stopped_for_interaction: true, max_recovery_time_s: 5}
+  - id: cross_v5_d12
+    group: crossing
+    schemes: [rule]
+    scenario: occluded_pedestrian_recovery
+    duration: 35
+    overrides:
+      - ego.initial_speed_mps=5
+      - targets[1].trigger_ego_progress_m=33
+    expect: {collision: false, stopped_for_interaction: true, max_recovery_time_s: 5}
+
+
+  # 冒烟用例：近距离触发，保证慢速/慢推理环境下也能形成一次真实交互
+  - id: cross_smoke
+    group: crossing
+    schemes: [rule]
+    scenario: occluded_pedestrian_recovery
+    duration: 25
+    overrides:
+      - ego.initial_speed_mps=8
+      - targets[1].trigger_ego_progress_m=40
+    expect: {collision: false, stopped_for_interaction: true, max_recovery_time_s: 5}
+
+  # ---------------- 2. 前车启停：轻/中/重刹 ----------------
+  # 固定：自车 5 m/s、初始车距 15 m、前车 4 m/s、t=6 s 开始刹、t=18 s 起步
+  - id: lead_light
+    group: lead
+    schemes: [rule]
+    scenario: lead_vehicle_stop_resume
+    duration: 30
+    overrides:
+      - ego.initial_speed_mps=5
+      - targets[0].offset_m=15
+      - targets[0].speed_mps=4
+      - targets[0].stop_time_s=6
+      - targets[0].release_time_s=18
+      - targets[0].decel_mps2=1.5
+    expect: {collision: false, stopped_for_interaction: true, max_recovery_time_s: 5}
+  - id: lead_medium
+    group: lead
+    schemes: [rule]
+    scenario: lead_vehicle_stop_resume
+    duration: 30
+    overrides:
+      - ego.initial_speed_mps=5
+      - targets[0].offset_m=15
+      - targets[0].speed_mps=4
+      - targets[0].stop_time_s=6
+      - targets[0].release_time_s=18
+      - targets[0].decel_mps2=3.0
+    expect: {collision: false, stopped_for_interaction: true, max_recovery_time_s: 5}
+  - id: lead_hard
+    group: lead
+    schemes: [rule]
+    scenario: lead_vehicle_stop_resume
+    duration: 30
+    overrides:
+      - ego.initial_speed_mps=5
+      - targets[0].offset_m=15
+      - targets[0].speed_mps=4
+      - targets[0].stop_time_s=6
+      - targets[0].release_time_s=18
+      - targets[0].decel_mps2=6.0
+    expect: {collision: false, stopped_for_interaction: true, max_recovery_time_s: 5}
+
+  # ---------------- 3. 下园全线（1.22 km / 4 站 + 终点） ----------------
+  # 注意：现有 scripts/run_undergarden_shuttle.py 用 GlobalRoutePlanner + LocalPlanner
+  # 固定逻辑接管自车，未暴露 adapter 入口；三方案接入前先记为 pending_runner。
+  - id: fullline_seed42
+    group: full_line
+    schemes: [rule, vlm, vla]
+    scenario: undergarden_shuttle
+    duration: 0
+    overrides: []
+    seeds: [42, 43, 44]
+    expect: {collision: false, completed: true, stations: 5}
+    status: pending_runner
+    note: 需要给 run_undergarden_shuttle 增加 adapter 接管入口，再跑同 seed 三方案

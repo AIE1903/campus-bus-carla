@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+import os
+
 import math
 import queue
 from dataclasses import dataclass
@@ -147,6 +149,8 @@ class CarlaEnv:
         self._cleanup_stale_actors()
         self._spawn_ego(ego_blueprint, ego_spawn, spawn_transform)
         self._attach_camera()
+        self._chase = None
+        self._attach_chase_camera()
         if bev_rig:
             self._attach_bev_cameras()
         self._attach_collision_sensor()
@@ -298,6 +302,32 @@ class CarlaEnv:
             self._ego.apply_control(carla.VehicleControl(brake=1.0))
             self.world.tick()
 
+
+    def _attach_chase_camera(self) -> None:
+        """可选追车相机：车后上方第三视角，DSH_CHASE_DIR 指定输出目录时启用。"""
+        out_dir = os.environ.get("DSH_CHASE_DIR")
+        if not out_dir:
+            return
+        os.makedirs(out_dir, exist_ok=True)
+        carla = self._carla
+        bps = self.world.get_blueprint_library()
+        bp = bps.find("sensor.camera.rgb")
+        bp.set_attribute("image_size_x", "1280")
+        bp.set_attribute("image_size_y", "720")
+        bp.set_attribute("fov", "70")
+        bp.set_attribute("sensor_tick", "0.5")
+        extent = self._ego.bounding_box.extent
+        transform = carla.Transform(
+            carla.Location(x=-float(extent.x) - 9.0, z=float(extent.z) * 2.0 + 6.5),
+            carla.Rotation(pitch=-14.0),
+        )
+        self._chase = self.world.spawn_actor(bp, transform, attach_to=self._ego)
+
+        def _save(image: Any) -> None:
+            image.save_to_disk(os.path.join(out_dir, "%06d.jpg" % int(image.frame)))
+
+        self._chase.listen(_save)
+
     def _attach_camera(self) -> None:
         carla = self._carla
         bps = self.world.get_blueprint_library()
@@ -305,7 +335,7 @@ class CarlaEnv:
         bp.set_attribute("image_size_x", str(CAMERA_WIDTH))
         bp.set_attribute("image_size_y", str(CAMERA_HEIGHT))
         bp.set_attribute("fov", str(CAMERA_FOV))
-        bp.set_attribute("sensor_tick", "0.0")  # 每个仿真步都出图
+        bp.set_attribute("sensor_tick", "0.2")  # 5 Hz：0.0 在本机会让客户端 0xC0000409
 
         # 相机位置按车辆包围盒算，不写死常数——写死的话换车型就会拍到自己
         # 驾驶室内部（第一次试跑就拍到了仪表台和方向盘）。
@@ -357,7 +387,7 @@ class CarlaEnv:
             bp.set_attribute("image_size_x", str(spec.width))
             bp.set_attribute("image_size_y", str(spec.height))
             bp.set_attribute("fov", str(spec.fov_deg))
-            bp.set_attribute("sensor_tick", "0.0")  # 每个仿真步都出图
+            bp.set_attribute("sensor_tick", "0.2")  # 5 Hz：0.0 在本机会让客户端 0xC0000409
             transform = carla.Transform(
                 carla.Location(x=spec.x_m, y=spec.y_m, z=spec.z_m),
                 carla.Rotation(
@@ -475,11 +505,18 @@ class CarlaEnv:
     def _next_image(self, timeout_s: float = 5.0) -> np.ndarray:
         """取本 tick 对应的那一帧。丢掉积压的旧帧，只留最新的。"""
         try:
-            frame = self._images.get(timeout=timeout_s)
-        except queue.Empty as exc:
-            raise RuntimeError("等不到相机图像：检查 CARLA 是否在渲染、sensor_tick 设置") from exc
+            frame = self._images.get_nowait()
+        except queue.Empty:
+            last = getattr(self, "_last_image", None)
+            if last is not None:  # sensor_tick>0 时并非每 tick 都有新图，立即沿用上一帧
+                return last
+            try:
+                frame = self._images.get(timeout=timeout_s)
+            except queue.Empty as exc:
+                raise RuntimeError("等不到相机图像：检查 CARLA 是否在渲染、sensor_tick 设置") from exc
         while not self._images.empty():
             frame = self._images.get_nowait()
+        self._last_image = frame
         return frame
 
     # ------------------------------------------------------------ 主循环接口
@@ -752,6 +789,12 @@ class CarlaEnv:
             pass
 
         actor = self.world.spawn_actor(walker_bp, carla.Transform(location))
+        # 行人由 scenario.py 用 set_transform 推动；保留物理会让 0.9.16 客户端
+        # 在收尾阶段原生崩溃（0xC0000409），这里关掉。
+        try:
+            actor.set_simulate_physics(False)
+        except RuntimeError:
+            pass
         self._obstacles.append(actor)
         return actor
 
@@ -762,6 +805,7 @@ class CarlaEnv:
             *self._obstacles,
             *self._bev_cameras.values(),
             self._camera,
+            self._chase,
             self._collision_sensor,
             self._ego,
         ]:
@@ -774,6 +818,7 @@ class CarlaEnv:
         self._bev_cameras.clear()
         self._bev_latest.clear()
         self._camera = self._collision_sensor = self._ego = None
+        self._chase = None
 
         if self.world is not None:
             settings = self.world.get_settings()

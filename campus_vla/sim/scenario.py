@@ -42,6 +42,8 @@ class CrossingWalker:
     distance_m: float
     trigger_progress_m: float = 0.0
     travelled_m: float = 0.0
+    triggered_at_s: Optional[float] = None
+    ego_speed_at_trigger: Optional[float] = None
     _last_t: Optional[float] = None
 
     @property
@@ -52,11 +54,13 @@ class CrossingWalker:
     def finished(self) -> bool:
         return self.travelled_m >= self.distance_m
 
-    def update(self, sim_time: float, progress_m: float = 0.0) -> None:
+    def update(self, sim_time: float, progress_m: float = 0.0, ego_speed_mps: float = 0.0) -> None:
         if self.finished or sim_time < self.trigger_s or progress_m < self.trigger_progress_m:
             return
         if self._last_t is None:
             self._last_t = sim_time
+            self.triggered_at_s = sim_time
+            self.ego_speed_at_trigger = ego_speed_mps
             return
 
         dt = sim_time - self._last_t
@@ -75,20 +79,58 @@ class CrossingWalker:
 
 @dataclass
 class ScriptedLead:
+    """脚本前车：可按给定减速度刹车、停稳、再起步。
+
+    ``decel_mps2`` 为空时保持旧行为（到 stop_s 直接停住、release_s 直接恢复）。
+    ``trace`` 记录 (t, v) 供验收脚本计算实际峰值减速度。
+    """
+
     actor: Any
     speed_mps: float
     stop_s: float
     release_s: float
+    decel_mps2: Optional[float] = None
     last_s: float = 0.0
+    trace: List[tuple] = field(default_factory=list)
+
+    def _speed_at(self, time_s: float) -> float:
+        v0 = self.speed_mps
+        if not self.decel_mps2 or self.decel_mps2 <= 0 or v0 <= 0:
+            return v0 if (time_s < self.stop_s or time_s >= self.release_s) else 0.0
+        decel = float(self.decel_mps2)
+        brake_start = self.stop_s - v0 / decel
+        if time_s < brake_start:
+            return v0
+        if time_s < self.stop_s:
+            return max(0.0, v0 - decel * (time_s - brake_start))
+        if time_s < self.release_s:
+            return 0.0
+        return min(v0, decel * (time_s - self.release_s))
 
     def update(self, time_s: float) -> None:
         dt = max(0.0, time_s - self.last_s)
         self.last_s = time_s
-        if self.stop_s <= time_s < self.release_s:
+        speed = self._speed_at(time_s)
+        self.trace.append((round(time_s, 4), round(speed, 4)))
+        if speed <= 0:
             return
         pose = self.actor.get_transform()
-        pose.location += pose.get_forward_vector() * (self.speed_mps * dt)
+        pose.location += pose.get_forward_vector() * (speed * dt)
         self.actor.set_transform(pose)
+
+    def metrics(self) -> dict:
+        peak = 0.0
+        for (t0, v0), (t1, v1) in zip(self.trace, self.trace[1:]):
+            if t1 > t0:
+                peak = max(peak, (v0 - v1) / (t1 - t0))
+        return {
+            "lead_v0_mps": self.speed_mps,
+            "lead_decel_target_mps2": self.decel_mps2,
+            "lead_peak_decel_mps2": round(peak, 3),
+            "lead_stop_s": self.stop_s,
+            "lead_release_s": self.release_s,
+            "lead_trace_samples": len(self.trace),
+        }
 
 
 class ScenarioRuntime:
@@ -137,6 +179,8 @@ class ScenarioRuntime:
                     self.lead = ScriptedLead(
                         actor, float(target["speed_mps"]),
                         float(target["stop_time_s"]), float(target["release_time_s"]),
+                        decel_mps2=(float(target["decel_mps2"])
+                                    if target.get("decel_mps2") is not None else None),
                     )
 
         # 背景动态交通（可选）。放在目标之后，避免它占掉目标的出生点。
@@ -193,7 +237,7 @@ class ScenarioRuntime:
         measure_recovery = self.spec.get("measure_recovery")
         progress = self.env.progress_m if self.walkers or measure_recovery else 0.0
         for walker in self.walkers:
-            walker.update(t_rel, progress)
+            walker.update(t_rel, progress, self.env.speed_mps)
         if self.lead is not None:
             self.lead.update(t_rel)
         if measure_recovery:
@@ -213,6 +257,24 @@ class ScenarioRuntime:
                 self._recovery_time = round(t_rel - self._clear_at, 2)
 
     @property
+    def collect_metrics(self) -> dict:
+        """验收用：前车曲线 + 行人触发信息（run_demo 会写进 summary）。"""
+        out = {}
+        if self.lead is not None:
+            out["lead"] = self.lead.metrics()
+        if self.walkers:
+            out["walkers"] = [
+                {
+                    "triggered_at_s": w.triggered_at_s,
+                    "ego_speed_at_trigger_mps": w.ego_speed_at_trigger,
+                    "travelled_m": round(w.travelled_m, 2),
+                    "distance_m": w.distance_m,
+                    "finished": w.finished,
+                }
+                for w in self.walkers
+            ]
+        return out
+
     def interaction_metrics(self) -> dict:
         if not self.spec.get("measure_recovery"):
             return {}

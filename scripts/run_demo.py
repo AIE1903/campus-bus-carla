@@ -52,6 +52,8 @@ def main() -> int:
                         help="单次在飞推理的墙钟超时，超时后制动并丢弃迟到结果")
     parser.add_argument("--max-observation-age-s", type=float, default=1.0,
                         help="实际动作及推理完成时允许的来源观测年龄（仿真秒）")
+    parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                        help="覆盖场景字段，可重复；例：--set targets[1].trigger_ego_progress_m=25")
     parser.add_argument("--record-inference-images", action="store_true",
                         help="无损保存每次推理输入，供 scripts/replay_decisions.py 重放")
     args = parser.parse_args()
@@ -65,7 +67,8 @@ def main() -> int:
         except ValueError:
             parser.error("--spawn-waypoint 需要整数道路号、整数车道号和非负的有限距离")
 
-    spec = scenarios.load(args.scenario)
+    spec = (scenarios.load_with_overrides(args.scenario, args.set)
+            if args.set else scenarios.load(args.scenario))
     if args.seed is not None and spec.get("traffic") is not None:
         spec["traffic"]["seed"] = args.seed
     ego_cfg = spec.get("ego") or {}
@@ -126,11 +129,13 @@ def main() -> int:
 
         stats.update({
             "scenario": args.scenario,
+            "scenario_overrides": list(args.set),
             "adapter": args.adapter,
             "town": town,
             "route_length_m": runtime.route_length_m,
             "completed": runtime.completed,
-            "interaction": runtime.interaction_metrics,
+            "interaction": runtime.interaction_metrics(),
+            "scenario_metrics": runtime.collect_metrics,
             # 图像异步线程：丢图数量必须进 summary，否则“每次推理都有输入图”的重放前提会静默失效。
             "image_writer": recorder.image_stats,
         })

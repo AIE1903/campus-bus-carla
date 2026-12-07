@@ -37,3 +37,46 @@ def expect_of(name: str, root: Path = SCENARIOS_DIR) -> Optional[Dict[str, Any]]
         return load(name, root).get("expect")
     except FileNotFoundError:
         return None
+
+
+def _split_path(path: str):
+    """把 "targets[1].offset_m" 拆成 ["targets", 1, "offset_m"]。"""
+    parts = []
+    for chunk in path.split("."):
+        if not chunk:
+            continue
+        name, _, rest = chunk.partition("[")
+        if name:
+            parts.append(name)
+        if rest:
+            index = rest.rstrip("]")
+            parts.append(int(index))
+    return parts
+
+
+def apply_overrides(spec: dict, overrides) -> dict:
+    """按点号路径就地改场景 dict；返回同一个 dict。
+
+    支持 ``targets[1].trigger_ego_progress_m=25`` 这种写法，值按 YAML 解析
+    （整数/浮点/布尔/字符串），方便验收矩阵复用同一份场景文件。
+    """
+    import copy
+
+    import yaml
+
+    spec = copy.deepcopy(spec)
+    for item in overrides or []:
+        key, _, raw = item.partition("=")
+        if not key or not _:
+            raise ValueError("override 需要 key=value 形式：%r" % item)
+        value = yaml.safe_load(raw)
+        parts = _split_path(key)
+        node = spec
+        for part in parts[:-1]:
+            node = node[part]
+        node[parts[-1]] = value
+    return spec
+
+
+def load_with_overrides(name: str, overrides, root: Path = SCENARIOS_DIR) -> dict:
+    return apply_overrides(load(name, root), overrides)
