@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import shutil
 import math
 import os
 import subprocess
@@ -47,7 +48,9 @@ FIELDS = [
 
 
 
-CARLA_EXE = Path(r"D:\CARLA_0.9.16\CarlaUE4\Binaries\Win64\CarlaUE4-Win64-Shipping.exe")
+CARLA_EXE = Path(os.environ.get(
+    "ACCEPTANCE_CARLA_EXE",
+    r"D:\CARLA_0.9.16\CarlaUE4\Binaries\Win64\CarlaUE4-Win64-Shipping.exe"))
 CARLA_CWD = CARLA_EXE.parent
 
 
@@ -69,6 +72,9 @@ def _wait_carla(timeout_s: float = 150.0, port: int = 2000) -> bool:
 
 
 def start_carla(port: int) -> bool:
+    if not CARLA_EXE.is_file():
+        print("CARLA 不存在：%s（用 --carla-exe 或环境变量 ACCEPTANCE_CARLA_EXE 指定）" % CARLA_EXE)
+        return False
     _kill_carla()
     __import__("time").sleep(3)
     subprocess.Popen([str(CARLA_EXE), "-carla-server", "-windowed", "-ResX=1280", "-ResY=720",
@@ -234,6 +240,10 @@ def run_case(case: Dict[str, Any], scheme: str, cfg: Dict[str, Any],
     print("RUN", " ".join(command), flush=True)
     proc = None
     for attempt in range(3):
+        # 清掉上一次的 run 目录，避免把残留 summary 当成本次结果
+        attempt_dir = ROOT / "runs" / run_id
+        if attempt_dir.exists():
+            shutil.rmtree(attempt_dir, ignore_errors=True)
         try:
             proc = subprocess.run(command, cwd=str(ROOT), env=env, capture_output=True,
                                   text=True, timeout=timeout)
@@ -343,10 +353,15 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=240.0)
     parser.add_argument("--out", type=Path, default=ROOT / "runs/acceptance")
     parser.add_argument("--list", action="store_true")
+    parser.add_argument("--carla-exe", type=Path, default=None,
+                        help="CARLA 可执行文件；默认读 ACCEPTANCE_CARLA_EXE 或 D:\\CARLA_0.9.16 下的 shipping exe")
     parser.add_argument("--no-manage-carla", action="store_true",
                         help="不自己起停 CARLA（默认每个用例重启一次并等地图就绪）")
     args = parser.parse_args()
 
+    global CARLA_EXE
+    if args.carla_exe is not None:
+        CARLA_EXE = args.carla_exe
     cfg = load_config(args.config)
     cases = cfg["cases"]
     if args.group:

@@ -44,28 +44,29 @@
 
 ## 3. 本次结果（`docs/acceptance/2026-12-07.csv`）
 
-**通过（valid）**
+**可重复通过（valid）**
 
-| case | 组 | 关键数字 |
-|---|---|---|
-| `cross_smoke` | 横穿 | 行人触发时自车 **4.37 m/s**；`stopped_for_interaction=True`；碰撞 0；制动距离 0.90 m；停车间距 0.83 m |
-| `lead_hard` | 前车 | 前车实际峰值减速度 **6.0 m/s²**；自车 `stopped_for_interaction=True`、恢复 1.85 s；碰撞 0；制动距离 4.06 m；停车间距 2.29 m |
+| case | 组 | 关键数字 | 复跑 |
+|---|---|---|---|
+| `lead_hard` | 前车 | 前车实际峰值减速度 **6.0 m/s²**；`stopped_for_interaction=True`；碰撞 0；制动距离 4.19 m；停车间距 2.26 m；jerk P95 88 m/s³ | 干净复跑 **2/2 valid** |
 
-**未通过 / 未遇到**
+**未通过 / 不稳定 / 未遇到**
 
 | case | 状态 | 原因 |
 |---|---|---|
-| `cross_v3_d12` | invalid | 行人触发（5.15 m/s）但自车未停让 |
-| `cross_v3_d20` / `cross_v5_d20` / `cross_v5_d12` | invalid | 跑到 133–700 帧，CARLA 收尾崩 `0xC0000409`，summary 未落盘 |
-| `lead_light` / `lead_medium` | invalid | 未产出 summary（服务端在用例之间挂起） |
-| `cross_default` | no_encounter | 行人始终未触发（自车只走 4.7 m） |
+| `cross_smoke` | invalid | 行人触发（3.96 m/s）但自车未停让；同一用例早先有一次 valid，**不可重复** |
+| `cross_v3_d12` | invalid | 触发（5.15 m/s）但未停让 |
+| `cross_v3_d20` / `cross_v5_d20` / `cross_v5_d12` | invalid | CARLA 收尾崩 `0xC0000409`，summary 未落盘 |
+| `lead_light` / `lead_medium` | invalid | 未产出 summary（服务端在用例间挂起） |
+| `cross_default` | no_encounter | 行人始终未触发 |
 
 > 口径：`ego_peak_decel_mps2`、`brake_distance_m`、`stop_gap_m`、`jerk_p95_mps3` 只统计
 > `action_source=inference` 的帧，dt 取 20 Hz 正常步长（0.02–0.12 s），峰值减速度上限截到 12 m/s²。
-> 由于上面两个 valid 用例里自车都是「急刹停住」，jerk P95 偏高（82 / 172 m/s³），这是控制节拍
-> （约 1 Hz 决策 + held）造成的，不是舒适性结论。
+> 规则适配器本机约 1 Hz 决策，急刹停下，jerk P95 偏高是控制节拍造成的，不是舒适性结论。
 
-**结论**：两个优先用例各有一个可复现的 valid 结果；完整的 2×2 与三档矩阵仍被 CARLA 收尾崩溃阻塞。
+**结论**：前车重刹用例可以稳定复现；横穿用例目前不稳定（停让判定对触发距离/决策节拍敏感），
+2×2 矩阵的多数格仍被 CARLA 收尾崩溃阻塞。**不建议现在把横穿矩阵当正式验收发给队友**；
+前车 `lead_hard` 可以先发。
 
 ## 4. 复现
 
