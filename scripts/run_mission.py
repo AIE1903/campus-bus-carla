@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import sys
 from pathlib import Path
@@ -162,6 +163,10 @@ def main() -> int:
                         help="超时后仅为迟到留痕等待的墙钟窗口；不执行迟到计划")
     parser.add_argument("--plan-history-frames", type=int, choices=range(1, 5), default=1,
                         help="Qwen 规划前停车采集 1–4 帧真实前视历史；默认单图")
+    parser.add_argument("--mission-feedback", action="store_true",
+                        help="停车后让 Qwen 复查技能结束、安全事件和任务终态")
+    parser.add_argument("--feedback-timeout-s", type=float, default=15.0,
+                        help="一次任务反馈或等待有效底层安全结果的墙钟上限")
     parser.add_argument("--duration", type=float, default=120.0,
                         help="任务最长仿真时长（秒）")
     parser.add_argument("--hold-s", type=float, default=MISSION_POST_FAILURE_HOLD_S,
@@ -188,6 +193,8 @@ def main() -> int:
                         help="保存每次底层推理输入；任务计划图始终单独保存")
     parser.add_argument("--bev-readonly", action="store_true",
                         help="六路严格同帧 BEV 只读接入 Observation.extra，不参与控制")
+    parser.add_argument("--feedback-bev", action="store_true",
+                        help="把停稳时的六路融合目标提供给 Qwen 任务复查")
     parser.add_argument("--bev-weights", default="yolo11n.pt")
     parser.add_argument("--bev-conf", type=float, default=0.25)
     parser.add_argument("--bev-device", default=None)
@@ -198,6 +205,12 @@ def main() -> int:
     parser.add_argument("--resume-after-s", type=float, default=None,
                         help="受控测试钩子：暂停多少仿真秒后恢复")
     args = parser.parse_args()
+    if args.mission_feedback and args.planner != "qwen":
+        parser.error("--mission-feedback 需要 --planner qwen")
+    if args.feedback_bev and not args.mission_feedback:
+        parser.error("--feedback-bev 需要 --mission-feedback")
+    if not math.isfinite(args.feedback_timeout_s) or args.feedback_timeout_s <= 0.0:
+        parser.error("--feedback-timeout-s 必须为正有限数")
     routes, stations, route_files = _load_route_libraries(args)
     required_plan, required_plan_file = (None, None)
     if args.required_plan:
@@ -234,10 +247,11 @@ def main() -> int:
         )
     rule = MissionRule()
 
-    if args.bev_record_images and not args.bev_readonly:
-        raise SystemExit("--bev-record-images 必须同时启用 --bev-readonly")
+    bev_enabled = args.bev_readonly or args.feedback_bev
+    if args.bev_record_images and not bev_enabled:
+        parser.error("--bev-record-images 需要 --bev-readonly 或 --feedback-bev")
     bev_runtime = bev_specs = bev_bridge = None
-    if args.bev_readonly:
+    if bev_enabled:
         from campus_vla.bev.observation import ReadonlyBevBridge
         from campus_vla.bev.rig import validate_rig
         from campus_vla.bev.runtime import BevRuntime
@@ -258,7 +272,7 @@ def main() -> int:
         render=not args.no_render,
         ego_blueprint=ego_cfg.get("blueprint"),
         ego_spawn=ego_cfg.get("spawn_xodr"),
-        bev_rig=bool(args.bev_readonly),
+        bev_rig=bev_enabled,
         bev_specs=bev_specs,
     )
     campus_facts = None
@@ -352,11 +366,16 @@ def main() -> int:
                 if campus_facts else {"enabled": False}
             ),
             "follow_camera": bool(args.follow),
+            "mission_feedback": {
+                "enabled": args.mission_feedback,
+                "timeout_s": args.feedback_timeout_s,
+                "bev": args.feedback_bev,
+            },
             "bev_observation": (
                 {
                     "enabled": True,
                     "read_only": True,
-                    "control_role": "observation_only",
+                    "control_role": "mission_feedback" if args.feedback_bev else "observation_only",
                     "frame_delay": 3,
                     "record_images": bool(args.bev_record_images),
                     "runtime": bev_runtime.describe(),
@@ -411,8 +430,11 @@ def main() -> int:
                 route_follower=route_follower,
                 required_plan=required_plan,
                 tick_callback=(env.update_spectator if args.follow else None),
-                bev_bridge=bev_bridge,
+                bev_bridge=bev_bridge if args.bev_readonly else None,
                 plan_history_frames=args.plan_history_frames,
+                mission_feedback=args.mission_feedback,
+                feedback_timeout_s=args.feedback_timeout_s,
+                feedback_bev_bridge=bev_bridge if args.feedback_bev else None,
             )
             executed = result["mission"].get("executed_plan") or {}
             skills = (executed.get("plan") or {}).get("skills") or []

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from campus_vla.mission.qwen_planner import (  # noqa: E402
     QwenMissionPlanner,
     _system_prompt,
 )
+from campus_vla.mission.review import MissionReviewRequest, bev_review_context  # noqa: E402
 from campus_vla.mission.schema import MissionRequest  # noqa: E402
 from campus_vla.temporal.history import ObservationHistory  # noqa: E402
 from campus_vla.vla.base import Observation  # noqa: E402
@@ -34,6 +36,48 @@ def _request(**overrides) -> MissionRequest:
     }
     payload.update(overrides)
     return MissionRequest(**payload)
+
+
+def test_qwen_review_consumes_bev_and_execution_result():
+    class FakeQwen(QwenMissionPlanner):
+        def _load(self):
+            pass
+
+        def _generate_messages(self, messages, max_new_tokens):
+            self.messages = messages
+            return '{"decision":"wait"}'
+
+    sample = {
+        "status": "complete",
+        "sensor_frame": 156,
+        "observation_age_s": 0.15,
+        "objects": [{
+            "class_name": "person", "bev_x_m": 4.0, "bev_y_m": -2.0,
+            "source_camera_ids": ["left_front"], "max_confidence": 0.8,
+            "truth_id": "unavailable_to_planner",
+        }],
+    }
+    bev = bev_review_context(sample, 0.5)
+    request = MissionReviewRequest(
+        "完成接驳", "review-1", np.zeros((8, 8, 3), dtype=np.uint8),
+        8.0, ("continue", "wait", "abort"), {
+            "events": [{"event": "route_leg_finished", "leg_index": 0}],
+            "state": {"state": "EXECUTING"},
+            "bev": bev,
+        },
+    )
+    planner = FakeQwen()
+    assert planner.review(request) == '{"decision":"wait"}'
+    message = planner.messages[1]["content"]
+    assert message[0]["type"] == "image"
+    context = json.loads(message[1]["text"])
+    assert context["events"] == [{"event": "route_leg_finished", "leg_index": 0}]
+    assert context["bev"]["objects"][0]["source_camera_ids"] == ["left_front"]
+    assert "truth_id" not in context["bev"]["objects"][0]
+    assert bev_review_context(sample, 0.1) == {
+        "status": "unavailable", "sensor_frame": 156, "observation_age_s": 0.15,
+    }
+    assert "objects" not in bev_review_context({**sample, "errors": {"rear": "dropped"}}, 0.5)
 
 
 def test_json_planner_reads_file_and_reports_provenance(tmp_path: Path) -> None:

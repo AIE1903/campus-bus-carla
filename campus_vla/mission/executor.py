@@ -52,6 +52,7 @@ class MissionFeedback:
     observation_timestamp: float
     obstacle_action: Action
     ego_state: Optional[Any] = None
+    review_hold: bool = False
 
 
 @dataclass(frozen=True)
@@ -565,6 +566,10 @@ class MissionExecutor:
                 ))
 
             if self._state == MissionState.EXECUTING:
+                if feedback.review_hold and not self._last_obstacle_blocks:
+                    # 保持安全感知更新，同时冻结下一段技能的进度和停站计时。
+                    self._emit_all(events)
+                    return action
                 if self.route_active:
                     if self._last_obstacle_blocks:
                         previous = self._state

@@ -27,6 +27,7 @@ from .adapter import MissionAdapter
 from .campus_accept import plan_signature, signature_text
 from .executor import MissionExecutor, MissionSnapshot
 from .planner import PlannerUnavailable
+from .review import MissionFeedbackLoop, bev_review_context
 from .rule import MissionRule
 from .schema import (
     MISSION_CONTRACT_VERSION,
@@ -101,6 +102,9 @@ def run_mission_session(
     tick_callback: Optional[Callable[[float], None]] = None,
     bev_bridge: Any = None,
     plan_history_frames: int = 1,
+    mission_feedback: bool = False,
+    feedback_timeout_s: float = 15.0,
+    feedback_bev_bridge: Any = None,
 ) -> Dict[str, Any]:
     """跑一次任务会话；返回 ``mission`` 总结和底层 ``loop`` 统计。
 
@@ -111,6 +115,8 @@ def run_mission_session(
         tick_callback: 每个仿真步的额外回调（第三人称跟随等），不影响控制。
         bev_bridge: 可选只读 BEV 桥；结果进入 Observation.extra，不驱动控制。
         plan_history_frames: Qwen 规划前停车采集的前视历史帧数（1–4）。
+        mission_feedback: 技能完成、保护停车和终态触发受限模型复查。
+        feedback_bev_bridge: 停稳复查时采样六路目标级观测。
     """
     if max_plan_s <= 0.0:
         raise ValueError("规划超时必须为正数")
@@ -123,13 +129,22 @@ def run_mission_session(
     plan_history_frames = int(plan_history_frames)
     if not instruction or not isinstance(instruction, str):
         raise ValueError("任务 instruction 必须是非空字符串")
+    if not math.isfinite(feedback_timeout_s) or feedback_timeout_s <= 0.0:
+        raise ValueError("反馈超时必须为正有限数")
+    if mission_feedback and not callable(getattr(planner, "review", None)):
+        raise ValueError("任务反馈需要实现 review() 的规划器")
+    if feedback_bev_bridge is not None and not mission_feedback:
+        raise ValueError("反馈 BEV 需要启用任务反馈")
 
     mission_id = mission_id or generate_mission_id()
     parser = MissionPlanParser()
     validator = MissionValidator()
     mission_events: list[Dict[str, Any]] = []
+    feedback_loop: Optional[MissionFeedbackLoop] = None
 
     def on_event(event_type: str, **fields: Any) -> None:
+        if feedback_loop is not None:
+            feedback_loop.note_event(event_type, **fields)
         mission_events.append({"event": event_type, **fields})
         _record(recorder, event_type, **fields)
 
@@ -487,7 +502,27 @@ def run_mission_session(
         )
 
     # 3) 规划合法后执行；失败时只跑一段 STOP 作为证据，不移动。
-    adapter = MissionAdapter(executor, obstacle_adapter, rule=executor.rule)
+    def read_review_bev(result: Any) -> dict:
+        if feedback_bev_bridge is not bev_bridge:
+            feedback_bev_bridge.update()
+        return bev_review_context(
+            feedback_bev_bridge.context(result)["bev"], max_observation_age_s,
+        )
+
+    if mission_feedback and not executor.is_terminal:
+        def save_review_image(frame: Any, name: str) -> Optional[str]:
+            save = getattr(recorder, "save_mission_image", None)
+            return save(frame, name) if save is not None else None
+
+        feedback_loop = MissionFeedbackLoop(
+            executor, planner.review, on_event, save_review_image, instruction,
+            timeout_s=feedback_timeout_s, max_observation_age_s=max_observation_age_s,
+            read_bev=read_review_bev if feedback_bev_bridge is not None else None,
+        )
+    adapter = MissionAdapter(
+        executor, obstacle_adapter, rule=executor.rule,
+        review_hold=feedback_loop.holding if feedback_loop is not None else None,
+    )
     pause_triggered = False
     pause_started: Optional[float] = None
     resume_done = False
@@ -495,7 +530,8 @@ def run_mission_session(
     def mission_override() -> Optional[ControlOverride]:
         """只有 EXECUTING 允许旧动作继续；其余状态一律强制 STOP。"""
         state = executor.state
-        if state == MissionState.EXECUTING:
+        review_hold = feedback_loop is not None and feedback_loop.holding()
+        if state == MissionState.EXECUTING and not review_hold:
             return None
         plan = executor.plan
         discard = state in (
@@ -518,7 +554,10 @@ def run_mission_session(
                 },
             ),
             action_source="mission_supervisor",
-            reason=f"mission_{state.value.lower()}",
+            reason=(
+                "mission_review" if state == MissionState.EXECUTING
+                else f"mission_{state.value.lower()}"
+            ),
             # READY/BLOCKED/STOPPING 仍要接收执行器反馈，才能进入 EXECUTING、
             # 解除阻断或确认停稳；只有暂停/中止/失败才让旧结果失效。
             discard_inference=discard,
@@ -562,6 +601,8 @@ def run_mission_session(
         max_observation_age_s=max_observation_age_s,
         on_tick=on_tick,
         control_override=mission_override,
+        on_applied=feedback_loop.on_applied if feedback_loop is not None else None,
+        on_inference_health=feedback_loop.on_inference_health if feedback_loop is not None else None,
         observation_context=(bev_bridge.context if bev_bridge is not None else None),
         initial_action=Action(
             throttle=0.0,
@@ -576,13 +617,19 @@ def run_mission_session(
         ),
     )
 
-    if executor.is_terminal:
-        loop_stats = loop.run(post_failure_hold_s)
-    else:
-        loop_stats = loop.run(
-            max_duration_s,
-            stop_when=lambda: executor.is_terminal,
-        )
+    try:
+        if executor.is_terminal:
+            loop_stats = loop.run(post_failure_hold_s)
+        else:
+            loop_stats = loop.run(
+                max_duration_s,
+                stop_when=lambda: (
+                    executor.is_terminal and (feedback_loop is None or not feedback_loop.holding())
+                ),
+            )
+    finally:
+        if feedback_loop is not None:
+            feedback_loop.close()
 
     if not executor.is_terminal:
         _record(
@@ -699,6 +746,16 @@ def run_mission_session(
         "events": list(mission_events),
         "planner": planner_desc,
     }
+    if mission_feedback:
+        mission_summary["feedback_enabled"] = True
+        mission_summary["feedback_timeout_s"] = feedback_timeout_s
+        if feedback_loop is not None:
+            mission_summary["feedback"] = feedback_loop.summary()
+        if feedback_bev_bridge is not None:
+            mission_summary["feedback_bev"] = {
+                **feedback_bev_bridge.summary(),
+                "control_role": "mission_feedback",
+            }
     _record(recorder, "summary", **mission_summary)
     return {
         "mission": mission_summary,

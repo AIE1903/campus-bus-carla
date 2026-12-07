@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -607,6 +608,214 @@ def _route_mission_files(tmp_path: Path):
         ],
     }), encoding="utf-8")
     return routes, stations, plan
+
+
+class FeedbackPlanner(FakeQwenPlanner):
+    def __init__(self, text, choose):
+        self.text = text
+        self.choose = choose
+        self.requests = []
+
+    def plan(self, request):
+        return _json_output(self.text)
+
+    def review(self, request):
+        self.requests.append(request)
+        return self.choose(request)
+
+
+def _feedback_choice(request):
+    allowed = request.allowed_decisions
+    return json.dumps({"decision": next(
+        choice for choice in ("acknowledge", "continue", "wait") if choice in allowed
+    )})
+
+
+@pytest.fixture
+def feedback_recorder(tmp_path: Path):
+    with Recorder(run_id="feedback", out_root=tmp_path, scenario="fake", image_every_n=10_000) as recorder:
+        yield recorder
+
+
+def test_feedback_reviews_every_leg_and_bev_can_delay_departure(tmp_path: Path, feedback_recorder) -> None:
+    routes, stations, plan = _route_mission_files(tmp_path)
+    env = PlanarMissionEnv()
+
+    class SideObjectBridge:
+        samples = 0
+
+        def update(self):
+            self.samples += 1
+
+        def context(self, result):
+            return {"bev": {
+                "status": "complete",
+                "sensor_frame": self.samples,
+                "observation_age_s": 0.05,
+                "objects": [{
+                    "class_name": "person", "bev_x_m": 4.0, "bev_y_m": 2.0,
+                    "source_camera_ids": ["right_front"], "max_confidence": 0.9,
+                }] if self.samples == 1 else [],
+            }}
+
+        def summary(self):
+            return {"samples": self.samples}
+
+    def choose(request):
+        if request.context["bev"]["objects"]:
+            return '{"decision":"wait"}'
+        return _feedback_choice(request)
+
+    planner = FeedbackPlanner(plan.read_text(encoding="utf-8"), choose)
+    result = run_mission_session(
+        env=env, planner=planner, obstacle_adapter=StubObstacle(), recorder=feedback_recorder,
+        instruction="依次停靠两站，然后沿路线到终点",
+        max_duration_s=150.0, routes=routes, stations=stations,
+        route_generator=RouteTrajectoryGenerator(cruise_speed_mps=4.0),
+        route_follower=PurePursuitFollower(
+            lookahead_m=4.0, min_lookahead_m=2.0, max_lookahead_m=10.0,
+            wheelbase_m=2.5, max_steer_rad=0.8,
+        ),
+        mission_feedback=True, feedback_bev_bridge=SideObjectBridge(),
+    )["mission"]
+
+    assert result["outcome"] == "succeeded"
+    assert result["feedback"]["terminal_acknowledged"]
+    assert [request.context["route_legs_completed"] for request in planner.requests] == [1, 1, 2, 3]
+    assert all(request.context["observed_speed_mps"] <= 0.1 for request in planner.requests)
+    assert planner.requests[0].context["bev"]["objects"][0]["source_camera_ids"] == ["right_front"]
+    assert planner.requests[1].context["remaining_skills"] == planner.requests[0].context["remaining_skills"]
+    decisions = [item["decision"] for item in result["events"] if item["event"] == "review_decision"]
+    assert decisions == ["wait", "continue", "continue", "acknowledge"]
+    releases = [item for item in result["events"] if item["event"] == "review_released"]
+    assert len(releases) == 2
+    start = math.ceil(planner.requests[0].observation_timestamp / 0.05)
+    end = math.floor(releases[0]["timestamp"] / 0.05)
+    assert all(action.throttle == 0.0 and action.brake == 1.0 for action in env.applied[start:end])
+
+
+def test_feedback_observes_obstacle_watchdog_and_external_pause(feedback_recorder) -> None:
+    class InterruptedObstacle(StubObstacle):
+        delayed = False
+
+        def act(self, obs):
+            if not self.delayed and obs.timestamp > 1.0:
+                self.delayed = True
+                time.sleep(0.06)
+            if 5 <= obs.timestamp < 11:
+                return Action(throttle=0.0, brake=1.0, intent="STOP")
+            return super().act(obs)
+
+    planner = FeedbackPlanner(
+        '{"version":1,"skills":[{"name":"go_forward","distance_m":24}]}', _feedback_choice,
+    )
+    mission = run_mission_session(
+        env=FakeMissionEnv(), planner=planner, obstacle_adapter=InterruptedObstacle(),
+        recorder=feedback_recorder, instruction="前进24米", mission_feedback=True,
+        pause_at_m=14.0, resume_after_s=2.0, max_inference_s=0.04, max_duration_s=45.0,
+    )["mission"]
+
+    assert mission["outcome"] == "succeeded", mission["feedback"]
+    reasons = {event.get("reason") for request in planner.requests for event in request.context["events"]}
+    assert {"inference_timeout", "obstacle_stop", "pause", "resume", "standstill_confirmed"} <= reasons
+    assert any(request.allowed_decisions == ("wait", "abort") for request in planner.requests)
+    assert any(request.allowed_decisions == ("acknowledge", "abort") for request in planner.requests)
+    assert mission["feedback"]["terminal_acknowledged"]
+
+
+def test_feedback_reports_collision_without_releasing_motion(feedback_recorder) -> None:
+    class CollisionEnv(FakeMissionEnv):
+        def tick(self, action):
+            result = super().tick(action)
+            result.collision = 1.5 < result.timestamp < 1.56
+            return result
+
+    env = CollisionEnv()
+    planner = FeedbackPlanner(
+        '{"version":1,"skills":[{"name":"go_forward","distance_m":24}]}', _feedback_choice,
+    )
+    mission = run_mission_session(
+        env=env, planner=planner, obstacle_adapter=StubObstacle(), recorder=feedback_recorder,
+        instruction="前进24米", mission_feedback=True,
+    )["mission"]
+    assert mission["outcome"] == "failed:collision"
+    assert planner.requests[0].allowed_decisions == ("acknowledge",)
+    assert any(item["event"] == "collision" for item in planner.requests[0].context["events"])
+    assert mission["feedback"]["terminal_acknowledged"]
+    assert all(action.throttle == 0.0 and action.brake == 1.0 for action in env.applied[31:])
+
+
+def test_feedback_discards_old_continue_when_collision_happens_during_review(feedback_recorder) -> None:
+    review_started = threading.Event()
+    collision_seen = threading.Event()
+
+    class CollisionDuringReview(FakeMissionEnv):
+        def tick(self, action):
+            result = super().tick(action)
+            if review_started.is_set() and not collision_seen.is_set():
+                result.collision = True
+                collision_seen.set()
+            return result
+
+    class FaultOnce(StubObstacle):
+        def __init__(self):
+            self.failed = False
+
+        def act(self, obs):
+            if obs.timestamp > 1.0 and not self.failed:
+                self.failed = True
+                raise RuntimeError("injected adapter error")
+            return super().act(obs)
+
+    def choose(request):
+        if "continue" in request.allowed_decisions:
+            review_started.set()
+            assert collision_seen.wait(1.0)
+            return '{"decision":"continue"}'
+        return _feedback_choice(request)
+
+    planner = FeedbackPlanner(
+        '{"version":1,"skills":[{"name":"go_forward","distance_m":24}]}', choose,
+    )
+    mission = run_mission_session(
+        env=CollisionDuringReview(), planner=planner, obstacle_adapter=FaultOnce(),
+        recorder=feedback_recorder, instruction="前进24米", mission_feedback=True,
+    )["mission"]
+
+    assert mission["outcome"] == "failed:collision"
+    assert [request.allowed_decisions for request in planner.requests] == [
+        ("continue", "wait", "abort"), ("acknowledge",),
+    ]
+    assert any(item["event"] == "review_superseded" for item in mission["events"])
+    assert not any(item["event"] == "review_released" for item in mission["events"])
+
+
+@pytest.mark.parametrize(("response", "failure"), [
+    ('{"decision":"continue","decision":"wait"}', "invalid_result"),
+    ('{"decision":"continue","throttle":1}', "invalid_result"),
+    (None, "timeout"),
+])
+def test_feedback_invalid_or_late_response_preserves_stop(response, failure, feedback_recorder) -> None:
+    def choose(request):
+        if response is None:
+            time.sleep(0.08)
+            return '{"decision":"continue"}'
+        return response
+
+    env = FakeMissionEnv()
+    planner = FeedbackPlanner(
+        '{"version":1,"skills":[{"name":"go_forward","distance_m":24}]}', choose,
+    )
+    mission = run_mission_session(
+        env=env, planner=planner, obstacle_adapter=StubObstacle(), recorder=feedback_recorder,
+        instruction="前进24米", mission_feedback=True, feedback_timeout_s=0.03,
+        pause_at_m=3.0, resume_after_s=0.5,
+    )["mission"]
+    assert mission["outcome"] == f"failed:feedback_{failure}"
+    assert mission["feedback"]["failure"] == failure
+    assert not any(item["event"] == "review_released" for item in mission["events"])
+    start = math.ceil(planner.requests[0].observation_timestamp / 0.05)
+    assert all(action.throttle == 0.0 and action.brake == 1.0 for action in env.applied[start:])
 
 
 def test_route_plan_runs_through_executor_adapter_and_multiple_stops(tmp_path: Path) -> None:

@@ -8,11 +8,13 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import time
 from typing import Any, Dict, List, Optional
 
 from ..config import MISSION_MAX_DISTANCE_M, MISSION_MIN_DISTANCE_M
 from .planner import PlannerUnavailable
+from .review import MissionReviewRequest
 from .schema import MissionRequest, PlannerOutput
 
 PROMPT_VERSION = "mission-prompt-v6"
@@ -270,7 +272,41 @@ class QwenMissionPlanner:
         return output
 
     def _generate(self, request: MissionRequest) -> str:
-        messages = self.build_messages(request)
+        return self._generate_messages(self.build_messages(request), self.max_new_tokens)
+
+    def build_review_messages(self, request: MissionReviewRequest) -> List[Dict[str, Any]]:
+        from PIL import Image
+        import numpy as np
+
+        frame = np.asarray(request.frame)
+        if frame.ndim != 3 or frame.shape[2] != 3:
+            raise ValueError("任务反馈需要当前 RGB 图像")
+        system = (
+            "你是校巴任务监督器。车辆正在保持制动。依据乘客任务、执行事件、当前状态、"
+            "前视图和可用 BEV 目标作一次任务级决定。"
+            "continue 只申请继续剩余的既定技能，低层安全层仍会检查。"
+            "如果通行条件有疑问、侧方仍有冲突或阻挡仍未解除，选择 wait 等待新观测，"
+            "或在任务无法完成时选择 abort。BEV 无检出不代表净空。"
+            "acknowledge 只确认已暂停或任务终态，不解除人工暂停。"
+            "只能输出一个合法 JSON 对象，恰好包含 decision 字段。"
+            "可选值：" + ", ".join(request.allowed_decisions)
+        )
+        context = json.dumps(
+            {"instruction": request.instruction, **request.context}, ensure_ascii=False, allow_nan=False,
+        )
+        return [
+            {"role": "system", "content": [{"type": "text", "text": system}]},
+            {"role": "user", "content": [
+                {"type": "image", "image": Image.fromarray(frame.astype(np.uint8, copy=False))},
+                {"type": "text", "text": context},
+            ]},
+        ]
+
+    def review(self, request: MissionReviewRequest) -> str:
+        self._load()
+        return self._generate_messages(self.build_review_messages(request), min(self.max_new_tokens, 48))
+
+    def _generate_messages(self, messages: List[Dict[str, Any]], max_new_tokens: int) -> str:
         from qwen_vl_utils import process_vision_info
 
         text = self._processor.apply_chat_template(
@@ -287,7 +323,7 @@ class QwenMissionPlanner:
         inputs = inputs.to(self._model.device)
         generated = self._model.generate(
             **inputs,
-            max_new_tokens=self.max_new_tokens,
+            max_new_tokens=max_new_tokens,
             do_sample=False,
         )
         trimmed = [

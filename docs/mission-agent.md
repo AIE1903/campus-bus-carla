@@ -32,6 +32,30 @@ MissionRule 任务动作 ＋ 现有 YOLO＋规则障碍动作 → 取更保守�
 - 直道任务保持单前视、单技能；路线任务已接有序 `follow_route`／`stop_at_station`、真实位姿反馈和 dwell 后起步。Town10 已有真实试跑，但出现 stale 超时与末端冲线失败，路线验收尚未通过。
 - 多图离线输入／对照机制已实现；真实行人进入／离开走廊对照仅两组，单图与四图各胜一次，不能证明稳定收益。2026-12-07 已新增 `--plan-history-frames 2..4` 在线采集接线，但尚未做真实 CARLA 延迟／资源复测；模型反馈重规划仍未接入。BEV 可经 `--bev-readonly` 进入 Agent 观测和记录，真实六路与写盘仍待复测。
 
+### 执行反馈模式
+
+`run_mission.py --planner qwen --mission-feedback` 在已有计划执行期间启用反馈复查。每段技能完成、
+障碍触发 `BLOCKED`、低层推理超时／过期／异常、外部暂停与恢复、碰撞及任务终态都能进入复查。
+同一时段发生的新事件会使尚未采用的旧决定失效。车辆保持制动，停稳后以当前前视图、
+触发事件、任务状态和剩余技能请求 Qwen。模型返回严格的 `{"decision":"..."}`。
+
+可通行状态允许 `continue`、`wait` 或 `abort`，其中 `continue` 继续经校验的既定任务，
+仍需收到有效的低层安全推理。占道未解除时可等待或终止。人工暂停及终态可确认，
+确认指令无法解除人工暂停。每次等待 2 仿真秒后重新取样，单轮事件最多尝试 4 次。
+超时、校验失败和等待超出预算保持停车，`--feedback-timeout-s` 默认 15 墙钟秒。
+
+加 `--feedback-bev` 为复查请求提供严格同帧的六路目标摘要，包含车体系位置、置信度、相机来源和帧龄。
+默认只在停稳复查时取样，和 `--bev-readonly` 同开时复用逐帧观测。异常、不同步或过期的结果
+以不可用状态进入复查。BEV 为任务层提供观测，车辆控制仍经路线执行器和障碍保护合成。
+
+在原有校园运行参数基础上增加 `--mission-feedback --feedback-bev` 可验收该模式。
+给复查预留运行时长，并按场景声明预计的监督制动帧。检查 `missions.jsonl` 中的
+`review_submitted`、`review_raw`、`review_decision` 和 `review_released`，
+以及 `summary.json` 的 `mission.feedback.terminal_acknowledged`。
+正常多站、占道、watchdog 故障和外部暂停分别核对触发、停车、决定及其执行效果。
+判断真实 BEV 影响时使用相同前视、任务和事件，比较改变侧方观测后的模型原文和执行轨迹。
+当前这条反馈链通过 FakeEnv 与 Qwen 消息构造测试，真实 CARLA／Qwen 反馈实跑待验。
+
 ## 2. 计划 schema
 
 模型或 `--mission-file` 只能提供计划载荷：
