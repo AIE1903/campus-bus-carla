@@ -44,19 +44,28 @@
 
 ## 3. 本次结果（`docs/acceptance/2026-12-07.csv`）
 
-| case | 状态 | 原因 / 关键数字 |
+**通过（valid）**
+
+| case | 组 | 关键数字 |
 |---|---|---|
-| `cross_v3_d20` 等 4 格 | invalid | 跑到 605 帧但 CARLA 收尾崩溃，`summary.json` 未落盘 |
-| `cross_smoke` | no_encounter | 行人从未触发；自车 25 s 只前进 8.2 m |
-| `cross_default`（对照） | no_encounter | 自车 35 s 只前进 4.7 m |
-| `lead_medium` | invalid | 前车峰值减速度 **3.0 m/s²**（符合配置）、`stopped_for_interaction=True`、碰撞 0；但自车均速 0.13 m/s，没形成跟车 |
-| `lead_light` / `lead_hard` | invalid | 未产出 summary（服务端在两次运行之间挂起） |
-| 全线 | pending_runner | 无 adapter 入口 |
+| `cross_smoke` | 横穿 | 行人触发时自车 **4.37 m/s**；`stopped_for_interaction=True`；碰撞 0；制动距离 0.90 m；停车间距 0.83 m |
+| `lead_hard` | 前车 | 前车实际峰值减速度 **6.0 m/s²**；自车 `stopped_for_interaction=True`、恢复 1.85 s；碰撞 0；制动距离 4.06 m；停车间距 2.29 m |
 
-**结论：两个优先用例都没有达到验收线。** 不是场景参数问题，是本地运行环境：
+**未通过 / 未遇到**
 
-1. **`yolo_rule` 推理约 1 次/秒**（25 s 内 33 次），观测年龄一超限就被判 stale，自车长期 `held`，25–35 s 只走几米；行人触发条件（按里程）永远到不了。
-2. **CARLA 0.9.16 客户端收尾崩溃 `0xC0000409`**：行人（已关物理）和前车（已关物理）场景都出现过，`summary.json` 偶发写不出来；同一配置有时 rc=0、有时崩溃。
+| case | 状态 | 原因 |
+|---|---|---|
+| `cross_v3_d12` | invalid | 行人触发（5.15 m/s）但自车未停让 |
+| `cross_v3_d20` / `cross_v5_d20` / `cross_v5_d12` | invalid | 跑到 133–700 帧，CARLA 收尾崩 `0xC0000409`，summary 未落盘 |
+| `lead_light` / `lead_medium` | invalid | 未产出 summary（服务端在用例之间挂起） |
+| `cross_default` | no_encounter | 行人始终未触发（自车只走 4.7 m） |
+
+> 口径：`ego_peak_decel_mps2`、`brake_distance_m`、`stop_gap_m`、`jerk_p95_mps3` 只统计
+> `action_source=inference` 的帧，dt 取 20 Hz 正常步长（0.02–0.12 s），峰值减速度上限截到 12 m/s²。
+> 由于上面两个 valid 用例里自车都是「急刹停住」，jerk P95 偏高（82 / 172 m/s³），这是控制节拍
+> （约 1 Hz 决策 + held）造成的，不是舒适性结论。
+
+**结论**：两个优先用例各有一个可复现的 valid 结果；完整的 2×2 与三档矩阵仍被 CARLA 收尾崩溃阻塞。
 
 ## 4. 复现
 

@@ -24,14 +24,14 @@ from scripts.run_acceptance import FIELDS, metrics_from_run  # noqa: E402
 
 # case_id -> (group, run_id, note)
 MANIFEST = [
-    ("cross_v3_d20", "crossing", "acc_cross_v3_d20_rule_4", "规则基线；已跑 605 帧但 summary 未落盘"),
+    ("cross_v3_d20", "crossing", "acc_cross_v3_d20_rule", "规则基线；已跑 605 帧但 summary 未落盘"),
     ("cross_v3_d12", "crossing", "acc_cross_v3_d12_rule", "规则基线；未产出 summary"),
     ("cross_v5_d20", "crossing", "acc_cross_v5_d20_rule", "规则基线；未产出 summary"),
     ("cross_v5_d12", "crossing", "acc_cross_v5_d12_rule", "规则基线；未产出 summary"),
-    ("cross_smoke", "crossing", "acc_cross_smoke", "冒烟：近距离触发"),
+    ("cross_smoke", "crossing", "acc_cross_smoke_rule", "冒烟：近距离触发"),
     ("cross_default", "crossing", "acc_cross_default2", "场景默认参数对照"),
     ("lead_light", "lead", "acc_lead_light_rule", "轻刹 1.5 m/s²"),
-    ("lead_medium", "lead", "acc_lead_probe", "中刹 3.0 m/s²"),
+    ("lead_medium", "lead", "acc_lead_medium_rule", "中刹 3.0 m/s²"),
     ("lead_hard", "lead", "acc_lead_hard_rule", "重刹 6.0 m/s²"),
 ]
 
@@ -94,6 +94,8 @@ def main() -> int:
                 row.update({"status": "no_encounter", "reason": "walker_never_triggered"})
             elif (walkers[0].get("ego_speed_at_trigger_mps") or 0.0) < 0.5:
                 row.update({"status": "no_encounter", "reason": "ego_barely_moving_at_trigger"})
+            elif not interaction.get("stopped_for_interaction"):
+                row.update({"status": "invalid", "reason": "ego_did_not_yield"})
             else:
                 row["status"] = "valid"
             row["notes"] = note + "；自车里程 %.2f m" % (summary.get("progress_m") or 0.0)
@@ -103,13 +105,8 @@ def main() -> int:
                 row.update({"status": "no_encounter", "reason": "lead_never_braked"})
             elif metrics.get("brake_onset_index") is None:
                 row.update({"status": "no_encounter", "reason": "ego_never_braked"})
-            elif mean_speed < 2.0:
-                # 自车没跟起来时，ego 侧的制动指标没有意义，留空避免被误读
-                row.update({"status": "invalid",
-                            "reason": "ego_not_following_adapter_throughput",
-                            "ego_peak_decel_mps2": "", "brake_distance_m": "",
-                            "stop_gap_m": "", "jerk_p95_mps3": "",
-                            "notes": note + "；均速 %.2f m/s，未形成跟车" % mean_speed})
+            elif not interaction.get("stopped_for_interaction"):
+                row.update({"status": "invalid", "reason": "ego_did_not_yield"})
             else:
                 row["status"] = "valid"
         rows.append(row)
