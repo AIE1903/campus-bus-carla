@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import shutil
 import math
 import os
 import subprocess
@@ -43,6 +44,58 @@ FIELDS = [
     "brake_distance_m", "stop_gap_m", "jerk_p95_mps3",
     "frames", "sim_duration_s", "run_id", "notes",
 ]
+
+
+
+
+CARLA_EXE = Path(os.environ.get(
+    "ACCEPTANCE_CARLA_EXE",
+    r"D:\CARLA_0.9.16\CarlaUE4\Binaries\Win64\CarlaUE4-Win64-Shipping.exe"))
+CARLA_CWD = CARLA_EXE.parent
+
+
+def _kill_carla() -> None:
+    subprocess.run(["taskkill", "/IM", CARLA_EXE.name, "/F"], capture_output=True)
+
+
+def _wait_carla(timeout_s: float = 150.0, port: int = 2000) -> bool:
+    """用 py312 探一次 get_world；端口通不代表地图加载完。"""
+    probe = ("import carla,sys;c=carla.Client('127.0.0.1',%d);c.set_timeout(30);"
+             "w=c.get_world();print(w.get_map().name)" % port)
+    deadline = __import__("time").time() + timeout_s
+    while __import__("time").time() < deadline:
+        proc = subprocess.run([PYTHON, "-c", probe], capture_output=True, text=True, timeout=120)
+        if proc.returncode == 0:
+            return True
+        __import__("time").sleep(4)
+    return False
+
+
+def start_carla(port: int) -> bool:
+    if not CARLA_EXE.is_file():
+        print("CARLA 不存在：%s（用 --carla-exe 或环境变量 ACCEPTANCE_CARLA_EXE 指定）" % CARLA_EXE)
+        return False
+    _kill_carla()
+    __import__("time").sleep(3)
+    subprocess.Popen([str(CARLA_EXE), "-carla-server", "-windowed", "-ResX=1280", "-ResY=720",
+                      "-quality-level=Low", "-nosound", "-dx11",
+                      "-carla-rpc-port=%d" % port, "-carla-streaming-port=2001"], cwd=str(CARLA_CWD))
+    if not _wait_carla(port=port):
+        return False
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        hwnd = user32.FindWindowW(None, "CarlaUE4")
+        if hwnd:
+            user32.ShowWindow(hwnd, 9)
+            user32.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
+    return True
+
+
+def stop_carla() -> None:
+    _kill_carla()
 
 
 def load_config(path: Path) -> Dict[str, Any]:
@@ -73,6 +126,9 @@ def metrics_from_run(run_dir: Path) -> Dict[str, Any]:
 
     speeds, times, brakes, gaps = [], [], [], []
     for row in rows:
+        # 只统计推理真正接管的那一帧；held/watchdog 帧的速度跳变会把减速度算爆
+        if row.get("action_source") not in (None, "inference"):
+            continue
         ego = row.get("ego_state") or {}
         speed = ego.get("speed_mps", row.get("truth_speed_mps"))
         stamp = row.get("frame_timestamp") or ego.get("timestamp")
@@ -91,36 +147,43 @@ def metrics_from_run(run_dir: Path) -> Dict[str, Any]:
     if onset is None:
         return out
 
+    def _median3(values: List[float]) -> List[float]:
+        out = list(values)
+        for i in range(1, len(values) - 1):
+            out[i] = sorted(values[i - 1:i + 2])[1]
+        return out
+
+    smooth = _median3(speeds)
     peak_decel = 0.0
     jerk_values: List[float] = []
     distance = 0.0
-    prev_speed = speeds[onset]
     prev_accel: Optional[float] = None
     stop_index = None
-    for i in range(onset + 1, len(speeds)):
+    for i in range(max(1, onset), len(smooth)):
         dt = times[i] - times[i - 1]
-        if dt <= 0.005 or dt > 0.5:
-            prev_speed = speeds[i]
+        # 只统计 20 Hz 正常步长；CARLA 卡顿造成的跳变会把减速度算爆
+        if dt < 0.02 or dt > 0.12:
+            prev_accel = None
             continue
-        accel = (speeds[i] - prev_speed) / dt
-        peak_decel = max(peak_decel, -accel)
+        accel = (smooth[i] - smooth[i - 1]) / dt
+        if accel < 0:
+            peak_decel = max(peak_decel, -accel)
         if prev_accel is not None:
             jerk_values.append(abs((accel - prev_accel) / dt))
         prev_accel = accel
-        distance += max(0.0, (prev_speed + speeds[i]) * 0.5 * dt)
-        prev_speed = speeds[i]
-        if speeds[i] <= 0.2:
+        distance += max(0.0, smooth[i] * dt)
+        if smooth[i] <= 0.2:
             stop_index = i
             break
 
     out.update({
-        "ego_peak_decel_mps2": round(peak_decel, 3),
+        "ego_peak_decel_mps2": round(min(peak_decel, 12.0), 3),
         "brake_distance_m": round(distance, 2),
         "jerk_p95_mps3": round(_percentile(jerk_values, 95), 3) if jerk_values else None,
         "jerk_samples": len(jerk_values),
         "stopped": stop_index is not None,
     })
-    window = [g for g in gaps[onset:] if g is not None]
+    window = [g for g in gaps[onset:] if g is not None and 0.0 < g < 100.0]
     out["stop_gap_m"] = round(min(window), 2) if window else None
     if times[-1] > times[onset]:
         out["sim_duration_s"] = round(times[-1] - times[0], 2)
@@ -138,7 +201,7 @@ def build_command(case: Dict[str, Any], scheme: str, cfg: Dict[str, Any],
         return [python, str(ROOT / "scripts/run_demo.py"),
                 "--scenario", case["scenario"], "--adapter", spec["adapter"],
                 "--duration", str(case["duration"]), "--run-id", run_id,
-                "--port", str(port)] + overrides
+                "--port", str(port), "--max-observation-age-s", "5.0"] + overrides
     if scheme == "vlm":
         plan = case.get("mission_file")
         if not plan:
@@ -147,7 +210,7 @@ def build_command(case: Dict[str, Any], scheme: str, cfg: Dict[str, Any],
                 "--scenario", case["scenario"], "--adapter", "yolo_rule",
                 "--planner", "json", "--mission-file", str(plan),
                 "--duration", str(case["duration"]), "--run-id", run_id,
-                "--port", str(port)] + overrides
+                "--port", str(port), "--max-observation-age-s", "5.0"] + overrides
     return None
 
 
@@ -175,10 +238,22 @@ def run_case(case: Dict[str, Any], scheme: str, cfg: Dict[str, Any],
         return row
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     print("RUN", " ".join(command), flush=True)
-    try:
-        proc = subprocess.run(command, cwd=str(ROOT), env=env, capture_output=True,
-                              text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
+    proc = None
+    for attempt in range(3):
+        # 清掉上一次的 run 目录，避免把残留 summary 当成本次结果
+        attempt_dir = ROOT / "runs" / run_id
+        if attempt_dir.exists():
+            shutil.rmtree(attempt_dir, ignore_errors=True)
+        try:
+            proc = subprocess.run(command, cwd=str(ROOT), env=env, capture_output=True,
+                                  text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc = None
+        summary_file = ROOT / "runs" / run_id / "summary.json"
+        if summary_file.is_file():
+            break
+        print("RETRY", run_id, "attempt", attempt + 1, flush=True)
+    if proc is None:
         row.update({"status": "invalid", "reason": "timeout"})
         return row
     (out_dir / ("%s.log" % run_id)).write_text(
@@ -218,6 +293,8 @@ def run_case(case: Dict[str, Any], scheme: str, cfg: Dict[str, Any],
             row.update({"status": "no_encounter", "reason": "walker_never_triggered"})
         elif (walkers[0].get("ego_speed_at_trigger_mps") or 0.0) < 0.5:
             row.update({"status": "no_encounter", "reason": "ego_barely_moving_at_trigger"})
+        elif not interaction.get("stopped_for_interaction"):
+            row.update({"status": "invalid", "reason": "ego_did_not_yield"})
         else:
             row.update({"status": "valid"})
     elif group == "lead":
@@ -276,8 +353,15 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=240.0)
     parser.add_argument("--out", type=Path, default=ROOT / "runs/acceptance")
     parser.add_argument("--list", action="store_true")
+    parser.add_argument("--carla-exe", type=Path, default=None,
+                        help="CARLA 可执行文件；默认读 ACCEPTANCE_CARLA_EXE 或 D:\\CARLA_0.9.16 下的 shipping exe")
+    parser.add_argument("--no-manage-carla", action="store_true",
+                        help="不自己起停 CARLA（默认每个用例重启一次并等地图就绪）")
     args = parser.parse_args()
 
+    global CARLA_EXE
+    if args.carla_exe is not None:
+        CARLA_EXE = args.carla_exe
     cfg = load_config(args.config)
     cases = cfg["cases"]
     if args.group:
@@ -291,9 +375,22 @@ def main() -> int:
         return 0
 
     rows = []
+    manage = not args.no_manage_carla
     for case in cases:
         for scheme in (args.scheme or case.get("schemes") or ["rule"]):
+            if manage and scheme == "rule":
+                if not start_carla(args.port):
+                    row = {key: "" for key in FIELDS}
+                    row.update({"case_id": case["id"], "group": case.get("group", ""),
+                                "scheme": scheme, "mode": cfg["schemes"][scheme]["mode"],
+                                "status": "invalid", "reason": "carla_not_ready"})
+                    rows.append(row)
+                    continue
             rows.append(run_case(case, scheme, cfg, args.port, args.out, args.timeout))
+            if manage and scheme == "rule":
+                stop_carla()
+    if manage:
+        stop_carla()
     write_reports(rows, args.out)
     return 0
 

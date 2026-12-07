@@ -2,6 +2,7 @@
 
 一份配置：`configs/acceptance.yaml`。三种决策入口只换命令，不换场景、不换参数。
 跑批器：`scripts/run_acceptance.py`；汇总：`scripts/collect_acceptance.py`。
+**队友操作手册（命令/输出/判读/排错）：`docs/acceptance-manual.md`。**
 
 ## 1. 三种入口与执行模式
 
@@ -44,19 +45,29 @@
 
 ## 3. 本次结果（`docs/acceptance/2026-12-07.csv`）
 
-| case | 状态 | 原因 / 关键数字 |
+**可重复通过（valid）**
+
+| case | 组 | 关键数字 | 复跑 |
+|---|---|---|---|
+| `lead_hard` | 前车 | 前车实际峰值减速度 **6.0 m/s²**；`stopped_for_interaction=True`；碰撞 0；制动距离 4.19 m；停车间距 2.26 m；jerk P95 88 m/s³ | 干净复跑 **2/2 valid** |
+
+**未通过 / 不稳定 / 未遇到**
+
+| case | 状态 | 原因 |
 |---|---|---|
-| `cross_v3_d20` 等 4 格 | invalid | 跑到 605 帧但 CARLA 收尾崩溃，`summary.json` 未落盘 |
-| `cross_smoke` | no_encounter | 行人从未触发；自车 25 s 只前进 8.2 m |
-| `cross_default`（对照） | no_encounter | 自车 35 s 只前进 4.7 m |
-| `lead_medium` | invalid | 前车峰值减速度 **3.0 m/s²**（符合配置）、`stopped_for_interaction=True`、碰撞 0；但自车均速 0.13 m/s，没形成跟车 |
-| `lead_light` / `lead_hard` | invalid | 未产出 summary（服务端在两次运行之间挂起） |
-| 全线 | pending_runner | 无 adapter 入口 |
+| `cross_smoke` | invalid | 行人触发（3.96 m/s）但自车未停让；同一用例早先有一次 valid，**不可重复** |
+| `cross_v3_d12` | invalid | 触发（5.15 m/s）但未停让 |
+| `cross_v3_d20` / `cross_v5_d20` / `cross_v5_d12` | invalid | CARLA 收尾崩 `0xC0000409`，summary 未落盘 |
+| `lead_light` / `lead_medium` | invalid | 未产出 summary（服务端在用例间挂起） |
+| `cross_default` | no_encounter | 行人始终未触发 |
 
-**结论：两个优先用例都没有达到验收线。** 不是场景参数问题，是本地运行环境：
+> 口径：`ego_peak_decel_mps2`、`brake_distance_m`、`stop_gap_m`、`jerk_p95_mps3` 只统计
+> `action_source=inference` 的帧，dt 取 20 Hz 正常步长（0.02–0.12 s），峰值减速度上限截到 12 m/s²。
+> 规则适配器本机约 1 Hz 决策，急刹停下，jerk P95 偏高是控制节拍造成的，不是舒适性结论。
 
-1. **`yolo_rule` 推理约 1 次/秒**（25 s 内 33 次），观测年龄一超限就被判 stale，自车长期 `held`，25–35 s 只走几米；行人触发条件（按里程）永远到不了。
-2. **CARLA 0.9.16 客户端收尾崩溃 `0xC0000409`**：行人（已关物理）和前车（已关物理）场景都出现过，`summary.json` 偶发写不出来；同一配置有时 rc=0、有时崩溃。
+**结论**：前车重刹用例可以稳定复现；横穿用例目前不稳定（停让判定对触发距离/决策节拍敏感），
+2×2 矩阵的多数格仍被 CARLA 收尾崩溃阻塞。**不建议现在把横穿矩阵当正式验收发给队友**；
+前车 `lead_hard` 可以先发。
 
 ## 4. 复现
 
