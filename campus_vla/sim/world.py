@@ -97,6 +97,7 @@ class CarlaEnv:
         timeout_s: float = CARLA_TIMEOUT_S,
         ego_waypoint: Optional[Tuple[int, int, float]] = None,
         bev_rig: bool = False,
+        bev_sensor_tick: float = 0.0,
         bev_specs: Optional[Any] = None,
     ) -> None:
         import carla  # 延迟导入，见模块 docstring
@@ -124,6 +125,8 @@ class CarlaEnv:
         #: 六路环视（BEV）相机；默认空，只有 bev_rig=True 才会有内容
         self._bev_specs_input = bev_specs
         self._bev_cameras: Dict[str, Any] = {}
+        #: 六路相机 sensor_tick（秒）。0 = 每步出图；实测 6 路 20Hz 回调会压垮客户端。
+        self._bev_sensor_tick = float(bev_sensor_tick)
         self._bev_specs: Dict[str, Any] = {}
         #: 每个相机"最新一帧"的 CameraFrame（含身份与图像）
         self._bev_latest: Dict[str, Any] = {}
@@ -357,7 +360,7 @@ class CarlaEnv:
             bp.set_attribute("image_size_x", str(spec.width))
             bp.set_attribute("image_size_y", str(spec.height))
             bp.set_attribute("fov", str(spec.fov_deg))
-            bp.set_attribute("sensor_tick", "0.0")  # 每个仿真步都出图
+            bp.set_attribute("sensor_tick", str(self._bev_sensor_tick))
             transform = carla.Transform(
                 carla.Location(x=spec.x_m, y=spec.y_m, z=spec.z_m),
                 carla.Rotation(
@@ -404,6 +407,21 @@ class CarlaEnv:
         if self._bev_history is None:
             raise RuntimeError("未启用 bev_rig：需要 CarlaEnv(bev_rig=True)")
         return self._bev_history.select(target_frame, target_timestamp)
+
+    def multi_camera_frame_tolerant(
+        self, target_frame: int, target_timestamp: float, tolerance: int = 1
+    ) -> Any:
+        """允许每路差 ±tolerance 帧的组装（带 max_span_frames）。"""
+        if self._bev_history is None:
+            raise RuntimeError("未启用 bev_rig：需要 CarlaEnv(bev_rig=True)")
+        return self._bev_history.select_with_tolerance(
+            target_frame, target_timestamp, tolerance=tolerance)
+
+    def buffered_frame_ids(self) -> list:
+        """历史缓冲里出现过的帧号（含凑不齐的），容差组装时逐个试。"""
+        if self._bev_history is None:
+            return []
+        return self._bev_history.frame_ids()
 
     def assemblable_frames(self) -> list:
         """当前缓冲里**能凑齐六路**的帧号（升序）。录制端按它逐个取。"""

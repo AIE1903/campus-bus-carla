@@ -105,3 +105,68 @@ class CameraHistory:
             "buffered": int(len(self)),
             "frame_ids": self.frame_ids(),
         }
+
+    def select_with_tolerance(
+        self, target_frame: int, target_timestamp: float, tolerance: int = 1
+    ) -> "TolerantFrame":
+        """允许每路离目标帧差 ±``tolerance`` 帧，**取最近的那一帧**。
+
+        为什么需要：`sensor_tick > 0` 时六路的出图相位并不同步，严格同帧的命中率极低
+        （实测 5/700）。而 20 Hz 仿真下 1 帧只差 0.05 s，对低速车约 0.4 m —— 可接受，
+        但**必须记录**：返回的 ``TolerantFrame`` 带每路实际帧号与最大跨度，
+        落盘时写进 ``sync``，事后能按跨度筛样本。
+
+        仍然不做"每路取最新帧"：必须是**离目标帧最近**且跨度在容差内。
+        """
+        tol = int(tolerance)
+        if tol < 0:
+            raise ValueError("tolerance 不能为负")
+        target = int(target_frame)
+        chosen: Dict[str, CameraFrame] = {}
+        missing: Dict[str, str] = {}
+        for cam in self._camera_ids:
+            best = None
+            best_d = None
+            for f in self._by_cam[cam]:
+                d = abs(f.sensor_frame - target)
+                if best_d is None or d < best_d:
+                    best, best_d = f, d
+            if best is None:
+                missing[cam] = "missing_any_frame"
+                continue
+            if best_d > tol:
+                missing[cam] = "outside_tolerance:%d" % best_d
+                continue
+            if not best.valid:
+                missing[cam] = "invalid_frame:%s" % best.invalid_reason
+                continue
+            chosen[cam] = best
+        if missing:
+            return TolerantFrame(None, target, float(target_timestamp), {}, missing, tol, False)
+        frames = tuple(chosen[c] for c in self._camera_ids)
+        span = max(f.sensor_frame for f in frames) - min(f.sensor_frame for f in frames)
+        return TolerantFrame(frames, target, float(target_timestamp), chosen, {}, tol, True, span)
+
+
+class TolerantFrame:
+    """``select_with_tolerance`` 的返回值：要么六路齐（带跨度），要么带缺失原因。"""
+
+    def __init__(self, frames, target_frame, target_timestamp, chosen, missing,
+                 tolerance, complete, span=0):
+        self.frames = frames
+        self.target_frame = target_frame
+        self.target_timestamp = target_timestamp
+        self.chosen = chosen
+        self.excluded = missing
+        self.tolerance = tolerance
+        self.complete = complete
+        self.max_span_frames = int(span)
+
+    def as_dict(self):
+        return {
+            "target_frame": self.target_frame,
+            "tolerance": self.tolerance,
+            "max_span_frames": self.max_span_frames,
+            "frames": {c: int(f.sensor_frame) for c, f in self.chosen.items()},
+            "excluded": dict(self.excluded),
+        }
