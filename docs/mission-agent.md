@@ -37,24 +37,54 @@ MissionRule 任务动作 ＋ 现有 YOLO＋规则障碍动作 → 取更保守�
 `run_mission.py --planner qwen --mission-feedback` 在已有计划执行期间启用反馈复查。每段技能完成、
 障碍触发 `BLOCKED`、低层推理超时／过期／异常、外部暂停与恢复、碰撞及任务终态都能进入复查。
 同一时段发生的新事件会使尚未采用的旧决定失效。车辆保持制动，停稳后以当前前视图、
-触发事件、任务状态和剩余技能请求 Qwen。模型返回严格的 `{"decision":"..."}`。
+触发事件、任务状态和剩余技能请求 Qwen。复查的 `front_safety` 来自通过低层时效校验的
+前视障碍适配器结果，区分 `clear`、`caution`、`blocked` 和 `unknown`，并附带原因和帧龄。
+过期或失败结果标为未知。模型返回严格的 `{"decision":"..."}`，可带一层外部代码围栏。
 
 可通行状态允许 `continue`、`wait` 或 `abort`，其中 `continue` 继续经校验的既定任务，
 仍需收到有效的低层安全推理。占道未解除时可等待或终止。人工暂停及终态可确认，
-确认指令无法解除人工暂停。每次等待 2 仿真秒后重新取样，单轮事件最多尝试 4 次。
-超时、校验失败和等待超出预算保持停车，`--feedback-timeout-s` 默认 15 墙钟秒。
+确认指令无法解除人工暂停。每次等待 2 仿真秒后重新取样，**等待预算按仿真时间计**
+（`--feedback-wait-budget-s` 默认 60 s），另设 20 次复查硬上限防止失控。
+过去按「单轮事件最多尝试 4 次」计数，而 `do_sample=False` 的模型对几乎不变的上下文
+会稳定给出同一个 `wait`，四站任务几乎必然被 4 次相同回答判失败（2026-12-07 实测）。
+超时、校验失败和等待超出预算保持停车，`--feedback-timeout-s` 默认 60 墙钟秒
+（真实 7B 单次复查实测 12–30 s，含首次视觉编码预热）。
+
+反馈模式的初始规划和复查均在同一个独立 Qwen 进程的主线程运行，复用一份预热权重。
+车辆停稳后先等正在运行的低层推理结束，再把 GPU 让给 Qwen。复查返回后恢复低层推理，
+放行仍要求复查决定之后取得的有效结果。复查交界处的推理超时或过期单列
+`review_hold_interference`，真实障碍、碰撞及适配器异常继续进入事件处理。
+模型进程提前退出时最多重启一次，仍失败则保持停车并记录退出码。
+诊断见当次 run 的 `qwen-worker.log`，其中有 PID、最后一次调用及 Python 故障日志（若可捕获）。
+
+复查请求里的 `front_safety` 不再只是一个 `clear`：`object_class/distance/lateral`、
+`in_corridor_targets`、`hazards/detections` 和一句话 `note`（例如「规则没有把任何目标
+判在本车道内，且不要求制动」）一起给出规则对具体目标的结论；`mission-review-v3` 提示词
+要求选 `wait` 时必须指名冲突目标并解释为什么与 `front_safety` 不同。起因是真实试跑里
+模型对停在站边的车辆连续 17–30 次回答 `wait`，而安全层同时给出 `clear`。
+进站停留（`route_state == dwelling`）期间不冻结执行器；`mission_override` 返回的 STOP 动作
+必须带上 `route_state/route_target/route_leg_index/route_dwell_left_s` 等字段。
+2026-12-07 实测 sports-field 的 dwell 被记成 4.5 s、后续站 1.9 s：复查 hold 期间逐帧
+`route_state` 为空，验收按帧统计 dwell 时整段漏掉；补上字段后同一用例不再报 dwell 不足。
 
 加 `--feedback-bev` 为复查请求提供严格同帧的六路目标摘要，包含车体系位置、置信度、相机来源和帧龄。
-默认只在停稳复查时取样，和 `--bev-readonly` 同开时复用逐帧观测。异常、不同步或过期的结果
+默认只在停稳复查时取样，和 `--bev-readonly` 同开时在复查窗口暂停后台逐帧融合。异常、不同步或过期的结果
 以不可用状态进入复查。BEV 为任务层提供观测，车辆控制仍经路线执行器和障碍保护合成。
+复查专用运行时按车体直线距离只保留 30 m 内目标（`BevRuntime.max_range_m`，过滤数量写进
+`timing_ms.range_filter`）：六路远景会给出「airplane 51 m、侧向 46 m」这类幻觉目标，
+真实试跑里模型据此持续选择等待。自车包络内的检测（车体自身被检成目标）在复查侧另行剔除。
 
-在原有校园运行参数基础上增加 `--mission-feedback --feedback-bev` 可验收该模式。
+在原有校园运行参数基础上增加 `--mission-feedback --feedback-bev` 可验收该模式。使用
+`--yolo-weights <本地权重路径>` 为前视和 BEV 提供同一份已下载权重，BEV 也可单独指定本地权重。
+批量入口为 `run_validation_matrix.py --suite campus-feedback`，可加
+`--case c01f_campus_min_feedback` 单独复测曾崩溃的两站用例。
 给复查预留运行时长，并按场景声明预计的监督制动帧。检查 `missions.jsonl` 中的
 `review_submitted`、`review_raw`、`review_decision` 和 `review_released`，
 以及 `summary.json` 的 `mission.feedback.terminal_acknowledged`。
 正常多站、占道、watchdog 故障和外部暂停分别核对触发、停车、决定及其执行效果。
 判断真实 BEV 影响时使用相同前视、任务和事件，比较改变侧方观测后的模型原文和执行轨迹。
-当前这条反馈链通过 FakeEnv 与 Qwen 消息构造测试，真实 CARLA／Qwen 反馈实跑待验。
+当前修订后的隔离、确认和放行链路通过纯 Python、Windows 子进程和 Qwen 消息构造测试。
+先前的真实 CARLA／Qwen 复查未通过，本次修订的真实效果需重新验收。
 
 ## 2. 计划 schema
 

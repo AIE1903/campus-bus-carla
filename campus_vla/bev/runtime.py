@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import time
+from dataclasses import replace
 from typing import Any, Dict, Iterable, Mapping, Optional, Sequence
 
 from .contracts import MultiCameraFrame
@@ -11,11 +12,47 @@ from .fusion import BevFusionEngine, BevResult
 from .sync import synchronize_frames
 
 
+def limit_object_range(objects: Iterable[Any], max_range_m: Optional[float]):
+    """按车体坐标系直线距离过滤远端目标；``None`` 表示不过滤。
+
+    真实 YOLO 在六路远景上会给出「airplane 51 m、侧向 46 m」这类幻觉目标，
+    任务级复查与只读观测都不该被它们占住。
+    """
+    if max_range_m is None:
+        return tuple(objects), 0
+    items = tuple(objects)
+    limit = float(max_range_m)
+    if not math.isfinite(limit) or limit <= 0.0:
+        raise ValueError("BEV 距离上限必须是正有限数")
+    kept = tuple(
+        item for item in items
+        if math.hypot(float(item.bev_x_m), float(item.bev_y_m)) <= limit
+    )
+    return kept, len(items) - len(kept)
+
+
 class BevRuntime:
-    def __init__(self, specs: Sequence[Any], detector: Any, merge_distance_m: float = 1.0):
+    def __init__(
+        self,
+        specs: Sequence[Any],
+        detector: Any,
+        merge_distance_m: float = 1.0,
+        max_range_m: Optional[float] = None,
+    ):
         self.specs = tuple(specs)
         self.detector = detector
         self.engine = BevFusionEngine(self.specs, merge_distance_m=merge_distance_m)
+        self.max_range_m = max_range_m
+        if max_range_m is not None:
+            limit_object_range((), max_range_m)  # 构造期校验，非法值直接报错
+
+    def _apply_range_limit(self, result: BevResult) -> BevResult:
+        if self.max_range_m is None:
+            return result
+        kept, dropped = limit_object_range(result.objects, self.max_range_m)
+        timing = dict(result.timing_ms)
+        timing["range_filter"] = {"limit_m": self.max_range_m, "dropped": dropped}
+        return replace(result, objects=kept, timing_ms=timing)
 
     def process(self, batch: MultiCameraFrame) -> BevResult:
         sync = synchronize_frames(
@@ -25,7 +62,7 @@ class BevRuntime:
             batch.sim_timestamp,
         )
         if not sync.complete:
-            return self.engine.process(batch, {})
+            return self._apply_range_limit(self.engine.process(batch, {}))
 
         detections = {}
         detection_ms = {}
@@ -43,12 +80,12 @@ class BevRuntime:
                 )
             finally:
                 detection_ms[frame.camera_id] = (time.perf_counter() - started) * 1000.0
-        return self.engine.process(
+        return self._apply_range_limit(self.engine.process(
             batch,
             detections,
             detection_ms=detection_ms,
             detection_errors=errors,
-        )
+        ))
 
     def describe(self) -> Dict[str, Any]:
         return {
@@ -61,6 +98,7 @@ class BevRuntime:
                 "imgsz": getattr(self.detector, "imgsz", None),
             },
             "merge_distance_m": self.engine.merge_distance_m,
+            "max_range_m": self.max_range_m,
             "camera_specs": [spec.as_dict() for spec in self.specs],
             "schedule": "exact_target_frame_then_sequential_camera_detection",
         }

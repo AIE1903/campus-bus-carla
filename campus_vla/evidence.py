@@ -35,6 +35,7 @@ RUN_FILES = (
     "inferences.jsonl",
     "events.jsonl",
 )
+OPTIONAL_RUN_FILES = ("qwen-worker.log",)
 
 #: 默认收的图片目录：计划依据图必须收；逐帧／推理图默认不收（体积大）。
 DEFAULT_IMAGE_DIRS = ("mission_images",)
@@ -58,12 +59,12 @@ def _collect_run(run_dir: Path, target_root: Path, include_images: bool) -> Dict
     destination.mkdir(parents=True, exist_ok=True)
     missing: List[str] = []
     files: List[str] = []
-    for name in RUN_FILES:
+    for name in (*RUN_FILES, *OPTIONAL_RUN_FILES):
         source = run_dir / name
         if source.is_file():
             shutil.copy2(source, destination / name)
             files.append(name)
-        elif name != "inferences.jsonl":
+        elif name in RUN_FILES and name != "inferences.jsonl":
             # inferences 只在有推理时才有意义；其余缺失都记下来。
             missing.append(name)
     image_dirs = list(DEFAULT_IMAGE_DIRS)

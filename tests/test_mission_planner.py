@@ -63,6 +63,7 @@ def test_qwen_review_consumes_bev_and_execution_result():
         8.0, ("continue", "wait", "abort"), {
             "events": [{"event": "route_leg_finished", "leg_index": 0}],
             "state": {"state": "EXECUTING"},
+            "front_safety": {"status": "clear", "reason": "front_rule_requests_no_brake"},
             "bev": bev,
         },
     )
@@ -72,6 +73,8 @@ def test_qwen_review_consumes_bev_and_execution_result():
     assert message[0]["type"] == "image"
     context = json.loads(message[1]["text"])
     assert context["events"] == [{"event": "route_leg_finished", "leg_index": 0}]
+    assert context["front_safety"]["status"] == "clear"
+    assert "选 continue 进入下一站" in planner.messages[0]["content"][0]["text"]
     assert context["bev"]["objects"][0]["source_camera_ids"] == ["left_front"]
     assert "truth_id" not in context["bev"]["objects"][0]
     assert bev_review_context(sample, 0.1) == {

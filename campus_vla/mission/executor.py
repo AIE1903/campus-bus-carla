@@ -566,8 +566,15 @@ class MissionExecutor:
                 ))
 
             if self._state == MissionState.EXECUTING:
-                if feedback.review_hold and not self._last_obstacle_blocks:
-                    # 保持安全感知更新，同时冻结下一段技能的进度和停站计时。
+                dwelling = (
+                    self.route_active
+                    and self._route_status is not None
+                    and self._route_status.state == "dwelling"
+                )
+                if feedback.review_hold and not self._last_obstacle_blocks and not dwelling:
+                    # 冻结下一段技能的进度；进站停留期间不冻结，否则复查窗口内
+                    # 逐帧 route_state 会停在 arriving，把实到 dwell 记短
+                    # （2026-12-07 实测 sports-field 记成 4.5 s）。
                     self._emit_all(events)
                     return action
                 if self.route_active:

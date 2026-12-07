@@ -43,8 +43,10 @@ from campus_vla.mission.campus_accept import (
     require_launch,
 )  # noqa: E402
 from campus_vla.mission.executor import MissionExecutor  # noqa: E402
+from campus_vla.mission.isolated_planner import IsolatedMissionPlanner, WORKER_LOG_NAME  # noqa: E402
 from campus_vla.mission.planner import JsonMissionPlanner, PlannerUnavailable  # noqa: E402
 from campus_vla.mission.qwen_planner import QwenMissionPlanner  # noqa: E402
+from campus_vla.mission.review import REVIEW_MAX_RANGE_M  # noqa: E402
 from campus_vla.mission.rule import MissionRule  # noqa: E402
 from campus_vla.mission.runner import generate_mission_id, run_mission_session  # noqa: E402
 from campus_vla.mission.schema import (  # noqa: E402
@@ -77,10 +79,18 @@ def _build_planner(args):
         return JsonMissionPlanner(Path(args.mission_file))
     if not args.instruction:
         raise SystemExit("--planner qwen 必须提供 --instruction")
-    return QwenMissionPlanner(
+    planner = QwenMissionPlanner(
         model_id=args.model,
         model_revision=args.model_revision,
     )
+    return IsolatedMissionPlanner(planner) if args.mission_feedback else planner
+
+
+def _local_weights(value: str) -> str:
+    path = Path(value).expanduser().resolve()
+    if not path.is_file() or path.stat().st_size == 0:
+        raise ValueError(f"YOLO 权重未在本地就绪: {path}。请指定已有文件，验收不从网络下载。")
+    return str(path)
 
 
 def _load_json(path_text):
@@ -165,8 +175,10 @@ def main() -> int:
                         help="Qwen 规划前停车采集 1–4 帧真实前视历史；默认单图")
     parser.add_argument("--mission-feedback", action="store_true",
                         help="停车后让 Qwen 复查技能结束、安全事件和任务终态")
-    parser.add_argument("--feedback-timeout-s", type=float, default=15.0,
+    parser.add_argument("--feedback-timeout-s", type=float, default=60.0,
                         help="一次任务反馈或等待有效底层安全结果的墙钟上限")
+    parser.add_argument("--feedback-wait-budget-s", type=float, default=60.0,
+                        help="单次事件允许等待的仿真时长；超时保持停车并判 wait_budget")
     parser.add_argument("--duration", type=float, default=120.0,
                         help="任务最长仿真时长（秒）")
     parser.add_argument("--hold-s", type=float, default=MISSION_POST_FAILURE_HOLD_S,
@@ -195,7 +207,8 @@ def main() -> int:
                         help="六路严格同帧 BEV 只读接入 Observation.extra，不参与控制")
     parser.add_argument("--feedback-bev", action="store_true",
                         help="把停稳时的六路融合目标提供给 Qwen 任务复查")
-    parser.add_argument("--bev-weights", default="yolo11n.pt")
+    parser.add_argument("--yolo-weights", help="本地前视 YOLO 权重；校园及反馈模式禁止回源下载")
+    parser.add_argument("--bev-weights", help="BEV YOLO 权重；默认复用前视权重路径")
     parser.add_argument("--bev-conf", type=float, default=0.25)
     parser.add_argument("--bev-device", default=None)
     parser.add_argument("--bev-record-images", action="store_true",
@@ -211,6 +224,24 @@ def main() -> int:
         parser.error("--feedback-bev 需要 --mission-feedback")
     if not math.isfinite(args.feedback_timeout_s) or args.feedback_timeout_s <= 0.0:
         parser.error("--feedback-timeout-s 必须为正有限数")
+    if not math.isfinite(args.feedback_wait_budget_s) or args.feedback_wait_budget_s <= 0.0:
+        parser.error("--feedback-wait-budget-s 必须为正有限数")
+    bev_enabled = args.bev_readonly or args.feedback_bev
+    if args.bev_record_images and not bev_enabled:
+        parser.error("--bev-record-images 需要 --bev-readonly 或 --feedback-bev")
+    yolo_adapter = args.adapter in ("yolo_rule", "yolo_temporal_rule")
+    if args.yolo_weights and not yolo_adapter:
+        parser.error("--yolo-weights 仅适用于 YOLO 障碍适配器")
+    local_only = args.campus_accept or args.mission_feedback
+    front_weights = args.yolo_weights
+    try:
+        if yolo_adapter and (front_weights is not None or local_only):
+            front_weights = _local_weights(front_weights or "yolo11n.pt")
+        bev_weights = args.bev_weights or front_weights or "yolo11n.pt"
+        if bev_enabled and local_only:
+            bev_weights = _local_weights(bev_weights)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     routes, stations, route_files = _load_route_libraries(args)
     required_plan, required_plan_file = (None, None)
     if args.required_plan:
@@ -235,7 +266,7 @@ def main() -> int:
         print(f"规划器不可用: {exc}", file=sys.stderr)
         return 2
 
-    obstacle = build(args.adapter)
+    obstacle = build(args.adapter, **({"weights": front_weights} if front_weights else {}))
     if args.fault_block_s < 0.0:
         raise SystemExit("--fault-block-s 不能为负数")
     if args.fault_block_s > 0.0:
@@ -247,9 +278,6 @@ def main() -> int:
         )
     rule = MissionRule()
 
-    bev_enabled = args.bev_readonly or args.feedback_bev
-    if args.bev_record_images and not bev_enabled:
-        parser.error("--bev-record-images 需要 --bev-readonly 或 --feedback-bev")
     bev_runtime = bev_specs = bev_bridge = None
     if bev_enabled:
         from campus_vla.bev.observation import ReadonlyBevBridge
@@ -260,9 +288,13 @@ def main() -> int:
 
         bev_specs = validate_rig(bus_camera_specs())
         bev_detector = YoloDetector(
-            weights=args.bev_weights, conf=args.bev_conf, device=args.bev_device
+            weights=bev_weights, conf=args.bev_conf, device=args.bev_device
         )
-        bev_runtime = BevRuntime(bev_specs, bev_detector)
+        bev_runtime = BevRuntime(
+        bev_specs, bev_detector,
+        # 复查只看近场：六路远景会给出「airplane 51 m、侧向 46 m」这类幻觉目标。
+        max_range_m=REVIEW_MAX_RANGE_M if args.feedback_bev else None,
+    )
 
     from campus_vla.sim.scenario import build as build_scenario
     from campus_vla.sim.world import CarlaEnv
@@ -398,6 +430,8 @@ def main() -> int:
             meta=meta,
             record_inference_images=args.record_inference_images,
         ) as recorder:
+            if isinstance(planner, IsolatedMissionPlanner):
+                planner.log_path = recorder.dir / WORKER_LOG_NAME
             if bev_runtime is not None:
                 bev_bridge = ReadonlyBevBridge(
                     env,
@@ -434,6 +468,7 @@ def main() -> int:
                 plan_history_frames=args.plan_history_frames,
                 mission_feedback=args.mission_feedback,
                 feedback_timeout_s=args.feedback_timeout_s,
+                feedback_wait_budget_s=args.feedback_wait_budget_s,
                 feedback_bev_bridge=bev_bridge if args.feedback_bev else None,
             )
             executed = result["mission"].get("executed_plan") or {}
@@ -479,6 +514,8 @@ def main() -> int:
         print("任务记录:   missions.jsonl；逐帧字段见 frames.jsonl")
         sys.stdout.flush()
     finally:
+        if isinstance(planner, IsolatedMissionPlanner):
+            planner.close()
         if runtime is not None:
             runtime.close()
         env.close()

@@ -567,6 +567,32 @@ def test_campus_subprocess_env_forces_utf8_without_mutating_parent(monkeypatch):
     assert os.environ["PYTHONIOENCODING"] == "gbk"
 
 
+def test_campus_feedback_accepts_one_departure_and_one_terminal_review_for_two_stops(monkeypatch):
+    from scripts.run_validation_matrix import build_cases, feedback_check
+
+    case, full = build_cases(_campus_args(suite="campus-feedback", yolo_weights="weights.pt"), "batch")
+    assert [item["mission_feedback"]["min_reviews"] for item in (case, full)] == [2, 4]
+    assert case["args"][case["args"].index("--yolo-weights") + 1] == "weights.pt"
+    events = [
+        {"event": "review_submitted", "review_id": "a", "context": {
+            "route_legs_completed": 1, "bev": {"status": "complete"},
+        }},
+        {"event": "review_decision", "review_id": "a", "decision": "continue", "timestamp": 6.0},
+        {"event": "review_released", "review_id": "a", "safety_observation_timestamp": 6.1},
+        {"event": "review_submitted", "review_id": "b", "context": {
+            "route_legs_completed": 2, "bev": {"status": "complete"},
+        }},
+        {"event": "review_decision", "review_id": "b", "decision": "acknowledge"},
+    ]
+    evidence = SimpleNamespace(summary={"mission": {
+        "feedback_enabled": True, "feedback": {"requests": 2, "terminal_acknowledged": True},
+    }}, mission_events=events)
+    monkeypatch.setattr(campus_accept, "load_run", lambda _: (evidence, []))
+    assert feedback_check(case, Path("unused"))[0] == []
+    events[2]["safety_observation_timestamp"] = 5.9
+    assert any("feedback:released" in error for error in feedback_check(case, Path("unused"))[0])
+
+
 def test_campus_safety_pairs_counterfactual_and_injects_bounded_watchdog_fault():
     from scripts.run_validation_matrix import build_cases
 
@@ -776,6 +802,7 @@ def _fake_run(tmp_path, run_id="run-1", failed=False):
 def test_pack_evidence_collects_runs_batch_and_source(tmp_path):
     run_dir = _fake_run(tmp_path)
     failed_dir = _fake_run(tmp_path, run_id="run-2", failed=True)
+    (failed_dir / "qwen-worker.log").write_text("worker exited during review\n", encoding="utf-8")
     batch_dir = tmp_path / "runs" / "batches" / "batch-1"
     batch_dir.mkdir(parents=True)
     (batch_dir / "manifest.json").write_text(json.dumps({
@@ -834,6 +861,7 @@ def test_pack_evidence_collects_runs_batch_and_source(tmp_path):
     names = zipfile.ZipFile(zip_path).namelist()
     assert "ev1/index.json" in names
     assert "ev1/runs/run-2/missions.jsonl" in names
+    assert "ev1/runs/run-2/qwen-worker.log" in names
     assert "ev1/batch/batch-1/manifest.json" in names
     assert "ev1/MANIFEST.sha256" in names
     assert any(name.startswith("ev1/runs/run-1/mission_images/") for name in names)

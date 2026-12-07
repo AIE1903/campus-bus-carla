@@ -27,6 +27,7 @@ from campus_vla.bev import (
     vehicle_to_camera_ground,
 )
 from campus_vla.bev.render import write_bev_svg
+from campus_vla.bev.runtime import limit_object_range
 from campus_vla.perception.yolo import Detection
 from campus_vla.recorder import Recorder
 
@@ -489,3 +490,39 @@ def test_recorder_writes_bev_sample_images_and_evaluation(tmp_path: Path):
         assert image["queued"] is True
         assert (recorder.dir / image["image_file"]).is_file()
     assert recorder.image_stats["dropped"] == 0
+
+
+def test_object_range_limit_uses_linear_ego_distance():
+    front = _spec("front")
+    engine = BevFusionEngine((front,))
+    result = engine.process(_batch((front,)), {front.camera_id: [_det_for_point(front, 8.0, 0.0)]})
+    assert len(result.objects) == 1
+
+    kept, dropped = limit_object_range(result.objects, 5.0)
+    assert kept == () and dropped == 1
+    near, near_dropped = limit_object_range(result.objects, 20.0)
+    assert len(near) == 1 and near_dropped == 0
+    assert limit_object_range(result.objects, None) == (tuple(result.objects), 0)
+    with pytest.raises(ValueError):
+        limit_object_range(result.objects, 0.0)
+
+
+def test_runtime_range_limit_drops_far_object_and_records_filter():
+    front = _spec("front")
+    detection = _det_for_point(front, 8.0, 0.0)
+
+    class FixedDetector:
+        weights = "fake.pt"
+        conf = 0.25
+        iou = 0.45
+        device = "cpu"
+        imgsz = 640
+
+        def detect(self, image):
+            return [detection]
+
+    runtime = BevRuntime((front,), FixedDetector(), max_range_m=5.0)
+    result = runtime.process(_runtime_batch((front,), include_rear=False))
+    assert result.objects == ()
+    assert result.timing_ms["range_filter"] == {"limit_m": 5.0, "dropped": 1}
+    assert runtime.describe()["max_range_m"] == 5.0

@@ -103,7 +103,8 @@ def run_mission_session(
     bev_bridge: Any = None,
     plan_history_frames: int = 1,
     mission_feedback: bool = False,
-    feedback_timeout_s: float = 15.0,
+    feedback_timeout_s: float = 60.0,
+    feedback_wait_budget_s: float = 60.0,
     feedback_bev_bridge: Any = None,
 ) -> Dict[str, Any]:
     """跑一次任务会话；返回 ``mission`` 总结和底层 ``loop`` 统计。
@@ -131,6 +132,8 @@ def run_mission_session(
         raise ValueError("任务 instruction 必须是非空字符串")
     if not math.isfinite(feedback_timeout_s) or feedback_timeout_s <= 0.0:
         raise ValueError("反馈超时必须为正有限数")
+    if not math.isfinite(feedback_wait_budget_s) or feedback_wait_budget_s <= 0.0:
+        raise ValueError("反馈等待预算必须为正有限数")
     if mission_feedback and not callable(getattr(planner, "review", None)):
         raise ValueError("任务反馈需要实现 review() 的规划器")
     if feedback_bev_bridge is not None and not mission_feedback:
@@ -502,8 +505,10 @@ def run_mission_session(
         )
 
     # 3) 规划合法后执行；失败时只跑一段 STOP 作为证据，不移动。
+    serialize_review_inference = planner_desc.get("worker_mode") == "spawn_main_thread"
+
     def read_review_bev(result: Any) -> dict:
-        if feedback_bev_bridge is not bev_bridge:
+        if feedback_bev_bridge is not bev_bridge or serialize_review_inference:
             feedback_bev_bridge.update()
         return bev_review_context(
             feedback_bev_bridge.context(result)["bev"], max_observation_age_s,
@@ -518,6 +523,8 @@ def run_mission_session(
             executor, planner.review, on_event, save_review_image, instruction,
             timeout_s=feedback_timeout_s, max_observation_age_s=max_observation_age_s,
             read_bev=read_review_bev if feedback_bev_bridge is not None else None,
+            serialize_inference=serialize_review_inference,
+            wait_budget_s=feedback_wait_budget_s,
         )
     adapter = MissionAdapter(
         executor, obstacle_adapter, rule=executor.rule,
@@ -534,6 +541,7 @@ def run_mission_session(
         if state == MissionState.EXECUTING and not review_hold:
             return None
         plan = executor.plan
+        snapshot = executor.snapshot()
         discard = state in (
             MissionState.WAITING_FOR_PLAN,
             MissionState.PAUSED,
@@ -551,6 +559,15 @@ def run_mission_session(
                     "mission_id": mission_id,
                     "plan_id": plan.plan_id if plan is not None else None,
                     "mission_state": state.value,
+                    # 复查 hold 期间逐帧也要带路线状态，否则验收按帧统计 dwell 时
+                    # 会把 hold 窗口整段漏掉（2026-12-07 实测 5 s 记成 1.9 s）。
+                    "route_state": snapshot.route_state,
+                    "route_target": snapshot.route_target,
+                    "route_leg_index": snapshot.route_leg_index,
+                    "route_dwell_left_s": snapshot.route_dwell_left_s,
+                    "route_control_latency_s": executor.route_control_latency_s,
+                    "mission_remaining_m": snapshot.remaining_m,
+                    "mission_progress_m": snapshot.current_progress_m,
                 },
             ),
             action_source="mission_supervisor",
@@ -567,7 +584,9 @@ def run_mission_session(
         nonlocal pause_triggered, pause_started, resume_done
         if runtime is not None:
             runtime.update(sim_time)
-        if bev_bridge is not None:
+        if bev_bridge is not None and not (
+            serialize_review_inference and feedback_loop is not None and feedback_loop.holding()
+        ):
             bev_bridge.update()
         if tick_callback is not None:
             # 第三人称跟随只摆相机，不参与控制；异常也不该打断验收。
@@ -603,6 +622,9 @@ def run_mission_session(
         control_override=mission_override,
         on_applied=feedback_loop.on_applied if feedback_loop is not None else None,
         on_inference_health=feedback_loop.on_inference_health if feedback_loop is not None else None,
+        allow_inference_submission=(
+            feedback_loop.allow_inference_submission if feedback_loop is not None else None
+        ),
         observation_context=(bev_bridge.context if bev_bridge is not None else None),
         initial_action=Action(
             throttle=0.0,
@@ -749,8 +771,11 @@ def run_mission_session(
     if mission_feedback:
         mission_summary["feedback_enabled"] = True
         mission_summary["feedback_timeout_s"] = feedback_timeout_s
+        mission_summary["feedback_wait_budget_s"] = feedback_wait_budget_s
         if feedback_loop is not None:
             mission_summary["feedback"] = feedback_loop.summary()
+        if planner_desc.get("worker_mode") == "spawn_main_thread":
+            mission_summary["planner"] = planner.describe()
         if feedback_bev_bridge is not None:
             mission_summary["feedback_bev"] = {
                 **feedback_bev_bridge.summary(),

@@ -31,11 +31,24 @@ CAMPUS_FULL_PLAN = "missions/campus_full_route.json"
 CAMPUS_MIN_DURATION_S = 240.0
 CAMPUS_FULL_DURATION_S = 600.0
 
+#: 任务反馈复查的墙钟上限；真实 Qwen 首次复查含视觉编码预热，实测 12–30 s。
+CAMPUS_FEEDBACK_TIMEOUT_S = 60.0
+#: 任务反馈允许的四个任务级决定。
+FEEDBACK_DECISIONS = ("continue", "wait", "abort", "acknowledge")
+
 #: 任务状态机 READY/STOPPING/终态由监督层强制 STOP，属于正常编排而非故障恢复。
 #: 每个校园用例仍显式携带该声明；验收器自身的默认零容忍不变。
 CAMPUS_NORMAL_PROTECTION = ("supervisor_frames",)
 CAMPUS_PROTECTION_RATIONALE = {
     "supervisor_frames": "任务状态机非 EXECUTING 状态的强制 STOP；非 watchdog 或异常恢复",
+    "stale_results": (
+        "Qwen 复查与低层推理共用 GPU，复查期间迟到的低层结果一律退化为 STOP；"
+        "车辆本已被复查强制制动，且放行仍要求复查后取得的有效低层推理"
+    ),
+    "stale_action_expiries": (
+        "复查占用 GPU 时旧动作的观测过期，循环退化为 STOP；此时车辆已被监督层"
+        "强制制动，该帧不可能产生运动指令，逐帧 frames.jsonl 可核对"
+    ),
 }
 
 CAMPUS_INSTRUCTIONS = {
@@ -56,6 +69,7 @@ def _child_process_env():
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"
+    env["PYTHONFAULTHANDLER"] = "1"
     return env
 
 
@@ -132,6 +146,8 @@ def _campus_case(
         case_args.extend(["--max-plan-s", str(args.max_plan_s)])
     if getattr(args, "plan_history_frames", 1) != 1:
         case_args.extend(["--plan-history-frames", str(args.plan_history_frames)])
+    if getattr(args, "yolo_weights", None):
+        case_args.extend(["--yolo-weights", args.yolo_weights])
     case = {
         "id": case_id,
         "script": "run_mission.py",
@@ -238,6 +254,43 @@ def campus_cases(args):
         )
         return [clear, blocked, watchdog]
 
+    if suite == "campus-feedback":
+        # 执行反馈闭环：同样的两站／完整路线任务，开启 --mission-feedback 与
+        # --feedback-bev。断言与主链相同，另外核对复查事件的次数与执行效果。
+        cases = []
+        for case_id, instruction, plan_path, full in (
+            ("c01f_campus_min_feedback", CAMPUS_INSTRUCTIONS["min"], CAMPUS_MIN_PLAN, False),
+            ("c02f_campus_full_feedback", CAMPUS_INSTRUCTIONS["full"], CAMPUS_FULL_PLAN, True),
+        ):
+            duration = max(
+                float(args.duration),
+                CAMPUS_FULL_DURATION_S if full else CAMPUS_MIN_DURATION_S,
+            )
+            case = _campus_case(
+                args, case_id,
+                scenario="campus_route_open",
+                instruction=instruction,
+                plan_path=plan_path,
+                duration=duration,
+                extra=[
+                    "--mission-feedback",
+                    "--feedback-bev",
+                    "--feedback-timeout-s", str(CAMPUS_FEEDBACK_TIMEOUT_S),
+                ],
+                allow_protection=(
+                    "supervisor_frames", "stale_results", "stale_action_expiries",
+                ),
+            )
+            legs = len(case["campus"]["station_order"])
+            case["mission_feedback"] = {
+                "min_reviews": legs,  # 末站完成与终态确认合在同一轮。
+                "station_count": legs,
+                "require_bev": True,
+                "require_terminal_ack": True,
+            }
+            cases.append(case)
+        return cases
+
     if suite == "campus-temporal":
         seeds = [int(item) for item in str(args.seeds).split(",") if item.strip()]
         if not seeds:
@@ -259,6 +312,7 @@ def campus_cases(args):
                         "--seed", str(seed),
                         "--duration", str(max(float(args.duration), CAMPUS_MIN_DURATION_S)),
                         "--record-inference-images",
+                        *(["--yolo-weights", args.yolo_weights] if getattr(args, "yolo_weights", None) else []),
                     ],
                     "diagnostic": True,
                     "pair_id": f"campus_temporal_seed{seed}",
@@ -556,6 +610,85 @@ def campus_check(case, run_dir: Path):
     return failures, checks
 
 
+def feedback_check(case, run_dir: Path):
+    """核对任务反馈闭环：复查被触发、决定合法、放行真的接下一次安全推理。"""
+    expected = case.get("mission_feedback") or {}
+    if not expected:
+        return [], []
+    evidence, read_errors = campus_accept.load_run(run_dir)
+    mission = (evidence.summary or {}).get("mission") or {}
+    feedback = mission.get("feedback") or {}
+    events = evidence.mission_events
+    submitted = [item for item in events if item.get("event") == "review_submitted"]
+    decisions = [item for item in events if item.get("event") == "review_decision"]
+    released = [item for item in events if item.get("event") == "review_released"]
+    requests = int(feedback.get("requests") or 0)
+    minimum = int(expected.get("min_reviews") or 1)
+    choices = [item.get("decision") for item in decisions]
+    continues = {item.get("review_id"): item for item in decisions if item.get("decision") == "continue"}
+    contexts = {item.get("review_id"): item.get("context") or {} for item in submitted}
+    bevs = [(item.get("context") or {}).get("bev") for item in submitted]
+    usable_bev = [
+        bev for bev in bevs
+        if isinstance(bev, dict) and bev.get("status") in ("complete", "unavailable")
+    ]
+    checks = [
+        {"name": "feedback:enabled", "actual": mission.get("feedback_enabled"),
+         "ok": mission.get("feedback_enabled") is True},
+        {"name": "feedback:requests", "actual": requests, "ok": requests >= minimum},
+        {"name": "feedback:submitted", "actual": len(submitted), "ok": len(submitted) == requests},
+        {"name": "feedback:decisions", "actual": choices,
+         "ok": all(choice in FEEDBACK_DECISIONS for choice in choices)},
+        {"name": "feedback:released", "actual": len(released),
+         "ok": len(released) == len(continues)
+         and {item.get("review_id") for item in released} == set(continues)
+         and all(
+             isinstance(item.get("safety_observation_timestamp"), (int, float))
+             and isinstance(continues[item["review_id"]].get("timestamp"), (int, float))
+             and item["safety_observation_timestamp"] >= continues[item["review_id"]]["timestamp"]
+             for item in released
+         )},
+        {"name": "feedback:failure", "actual": feedback.get("failure"),
+         "ok": feedback.get("failure") in (None, "")},
+    ]
+    if station_count := expected.get("station_count"):
+        departure_legs = [
+            contexts.get(item.get("review_id"), {}).get("route_legs_completed") for item in released
+        ]
+        terminal_legs = [
+            contexts.get(item.get("review_id"), {}).get("route_legs_completed")
+            for item in decisions if item.get("decision") == "acknowledge"
+        ]
+        checks.append({
+            "name": "feedback:station_coverage",
+            "actual": {"departures": departure_legs, "terminal": terminal_legs},
+            "ok": all(leg in departure_legs for leg in range(1, station_count))
+            and station_count in terminal_legs,
+        })
+    if expected.get("require_terminal_ack"):
+        checks.append({
+            "name": "feedback:terminal_acknowledged",
+            "actual": feedback.get("terminal_acknowledged"),
+            "ok": feedback.get("terminal_acknowledged") is True,
+        })
+    if expected.get("require_bev"):
+        checks.append({
+            "name": "feedback:bev_context",
+            "actual": [bev.get("status") if isinstance(bev, dict) else None for bev in bevs],
+            "ok": bool(bevs) and len(usable_bev) == len(bevs),
+        })
+        checks.append({
+            "name": "feedback:bev_complete",
+            "actual": sum(1 for bev in usable_bev if bev.get("status") == "complete"),
+            "ok": any(bev.get("status") == "complete" for bev in usable_bev),
+        })
+    failures = [
+        "campus:%s=%r" % (item["name"], item["actual"]) for item in checks if not item["ok"]
+    ]
+    failures.extend(f"campus:read_error={text}" for text in read_errors)
+    return failures, checks
+
+
 def temporal_pairs(cases):
     groups = {}
     for case in cases:
@@ -651,6 +784,7 @@ def main() -> int:
                         choices=(
                             "agent", "agent-full", "watchdog", "qwen", "temporal", "route",
                             "campus-integrated", "campus-safety", "campus-temporal",
+                            "campus-feedback",
                         ))
     parser.add_argument("--python", default=sys.executable)
     parser.add_argument("--town", default=None)
@@ -658,6 +792,7 @@ def main() -> int:
     parser.add_argument("--seeds", default="11,22,33")
     parser.add_argument("--duration", type=float, default=120.0)
     parser.add_argument("--batch-id", default=None)
+    parser.add_argument("--case", action="append", default=[], help="仅执行指定用例 ID，可重复")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--record-inference-images", action="store_true")
     parser.add_argument("--fault-block-s", type=float, default=0.3)
@@ -673,6 +808,7 @@ def main() -> int:
     parser.add_argument("--mission-file", default=None)
     parser.add_argument("--routes", default=None)
     parser.add_argument("--stations", default=None)
+    parser.add_argument("--yolo-weights", help="校园用例使用的本地前视与 BEV YOLO 权重")
     parser.add_argument("--require-verified-stations", action="store_true")
     args = parser.parse_args()
     for name in ("max_plan_s", "case_timeout_s"):
@@ -691,6 +827,11 @@ def main() -> int:
         cases = build_cases(args, batch_id)
     except ValueError as exc:
         parser.error(str(exc))
+    if args.case:
+        unknown = set(args.case) - {case["id"] for case in cases}
+        if unknown:
+            parser.error("该套件没有这些用例: " + ", ".join(sorted(unknown)))
+        cases = [case for case in cases if case["id"] in args.case]
     commands = [
         {
             **case,
@@ -766,6 +907,10 @@ def main() -> int:
         if case.get("campus"):
             campus_failures, campus_checks = campus_check(case, run_dir)
             failures.extend(campus_failures)
+        feedback_checks = []
+        if case.get("mission_feedback"):
+            feedback_failures, feedback_checks = feedback_check(case, run_dir)
+            failures.extend(feedback_failures)
         run_metrics = None
         try:
             run_metrics = _load_metrics(run_dir, summary.get("route_length_m"))
@@ -786,6 +931,7 @@ def main() -> int:
             "summary": summary,
             "metrics": run_metrics,
             "campus_checks": campus_checks,
+            "feedback_checks": feedback_checks,
         }
         expect_ref = case.get("campus") or case.get("expect") or {}
         if case.get("pair_id") and expect_ref.get("plan"):

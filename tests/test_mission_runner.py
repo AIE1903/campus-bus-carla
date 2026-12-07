@@ -16,8 +16,10 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from campus_vla.mission.planner import JsonMissionPlanner  # noqa: E402
+from campus_vla.mission.planner import JsonMissionPlanner, PlannerWorkerError  # noqa: E402
+from campus_vla.mission.review import MissionFeedbackLoop, parse_review_decision  # noqa: E402
 from campus_vla.mission.runner import run_mission_session  # noqa: E402
+from campus_vla.mission.schema import MissionState  # noqa: E402
 from campus_vla.recorder import Recorder  # noqa: E402
 from campus_vla.traj import (  # noqa: E402
     PurePursuitFollower,
@@ -662,6 +664,7 @@ def test_feedback_reviews_every_leg_and_bev_can_delay_departure(tmp_path: Path, 
             return {"samples": self.samples}
 
     def choose(request):
+        assert request.context["front_safety"]["status"] == "clear"
         if request.context["bev"]["objects"]:
             return '{"decision":"wait"}'
         return _feedback_choice(request)
@@ -719,8 +722,47 @@ def test_feedback_observes_obstacle_watchdog_and_external_pause(feedback_recorde
     reasons = {event.get("reason") for request in planner.requests for event in request.context["events"]}
     assert {"inference_timeout", "obstacle_stop", "pause", "resume", "standstill_confirmed"} <= reasons
     assert any(request.allowed_decisions == ("wait", "abort") for request in planner.requests)
+    assert any(request.context["front_safety"]["status"] == "blocked" for request in planner.requests)
     assert any(request.allowed_decisions == ("acknowledge", "abort") for request in planner.requests)
     assert mission["feedback"]["terminal_acknowledged"]
+
+
+def test_isolated_feedback_yields_gpu_between_review_and_valid_safety_result(feedback_recorder) -> None:
+    reviewing = threading.Event()
+
+    class SerialPlanner(FeedbackPlanner):
+        def describe(self):
+            return {**super().describe(), "worker_mode": "spawn_main_thread"}
+
+    class ExclusiveObstacle(StubObstacle):
+        def act(self, obs):
+            assert not reviewing.is_set(), "low-level inference overlapped model review"
+            time.sleep(0.002)
+            return super().act(obs)
+
+    def choose(request):
+        reviewing.set()
+        try:
+            time.sleep(0.035)
+            return _feedback_choice(request)
+        finally:
+            reviewing.clear()
+
+    planner = SerialPlanner(
+        '{"version":1,"skills":[{"name":"go_forward","distance_m":24}]}', choose,
+    )
+    result = run_mission_session(
+        env=FakeMissionEnv(), planner=planner, obstacle_adapter=ExclusiveObstacle(),
+        recorder=feedback_recorder, instruction="前进24米",
+        pause_at_m=3.0, resume_after_s=2.0, mission_feedback=True,
+    )
+    mission = result["mission"]
+    assert mission["outcome"] == "succeeded"
+    assert mission["feedback"]["terminal_acknowledged"]
+    assert result["loop"]["adapter_errors"] == 0
+    continued = next(row for row in mission["events"] if row.get("decision") == "continue")
+    released = next(row for row in mission["events"] if row["event"] == "review_released")
+    assert released["safety_observation_timestamp"] >= continued["timestamp"]
 
 
 def test_feedback_reports_collision_without_releasing_motion(feedback_recorder) -> None:
@@ -794,9 +836,12 @@ def test_feedback_discards_old_continue_when_collision_happens_during_review(fee
     ('{"decision":"continue","decision":"wait"}', "invalid_result"),
     ('{"decision":"continue","throttle":1}', "invalid_result"),
     (None, "timeout"),
+    ("worker_crash", "worker_exit"),
 ])
 def test_feedback_invalid_or_late_response_preserves_stop(response, failure, feedback_recorder) -> None:
     def choose(request):
+        if response == "worker_crash":
+            raise PlannerWorkerError("review", 0xC0000409)
         if response is None:
             time.sleep(0.08)
             return '{"decision":"continue"}'
@@ -814,8 +859,219 @@ def test_feedback_invalid_or_late_response_preserves_stop(response, failure, fee
     assert mission["outcome"] == f"failed:feedback_{failure}"
     assert mission["feedback"]["failure"] == failure
     assert not any(item["event"] == "review_released" for item in mission["events"])
+    if response == "worker_crash":
+        failed = next(item for item in mission["events"] if item["event"] == "review_failed")
+        assert failed["exit_code"] == 0xC0000409
     start = math.ceil(planner.requests[0].observation_timestamp / 0.05)
     assert all(action.throttle == 0.0 and action.brake == 1.0 for action in env.applied[start:])
+
+
+@pytest.mark.parametrize("text", [
+    '{"decision":"wait"}',
+    '```json\n{"decision":"wait"}\n```',
+    '\ufeff  {"decision":"wait"}  \n',
+])
+def test_parse_review_decision_accepts_one_outer_fence(text: str) -> None:    assert parse_review_decision(text, ("continue", "wait", "abort")) == "wait"
+
+
+@pytest.mark.parametrize("text", [
+    '决定如下：{"decision":"wait"}',
+    '```json\n{"decision":"wait"}\n```\n以上是决定',
+    '{"decision":"resume"}',
+    '{"decision":"wait","throttle":1}',
+    '{"decision":"wait","decision":"abort"}',
+])
+def test_parse_review_decision_rejects_prose_extra_fields_and_unknown(text: str) -> None:
+    with pytest.raises((ValueError, json.JSONDecodeError)):
+        parse_review_decision(text, ("continue", "wait", "abort"))
+
+
+def test_front_safety_reports_target_geometry_for_review() -> None:
+    """复查要能引用规则对具体目标的结论，而不是只给一个 clear。"""
+    from campus_vla.mission.review import _front_safety_from_action
+
+    clear = Action(
+        throttle=0.6, brake=0.0, steer=0.0, intent="CRUISE",
+        meta={
+            "obstacle_action_intent": "CRUISE", "obstacle_action_brake": 0.0,
+            "class_name": "car", "perception_distance_m": 6.2, "perception_lateral_m": 4.1,
+            "off_lane_distance_m": 6.2, "detections": 2, "hazards": 0,
+            "measurements": [
+                {"in_corridor": False, "is_obstacle": True},
+                {"in_corridor": False, "is_obstacle": True},
+            ],
+        },
+    )
+    safety = _front_safety_from_action(clear)
+    assert safety["status"] == "clear"
+    assert safety["object_lateral_m"] == 4.1
+    assert safety["in_corridor_targets"] == 0
+    assert safety["object_in_corridor"] is False
+    assert "没有把任何目标判在本车道内" in safety["note"]
+
+    blocked = Action(
+        throttle=0.0, brake=1.0, steer=0.0, intent="STOP",
+        meta={
+            "obstacle_action_intent": "STOP", "obstacle_action_brake": 1.0,
+            "class_name": "person", "perception_distance_m": 5.0, "perception_lateral_m": 0.4,
+            "measurements": [{"in_corridor": True, "is_obstacle": True}],
+        },
+    )
+    blocked_safety = _front_safety_from_action(blocked)
+    assert blocked_safety["status"] == "blocked"
+    assert blocked_safety["in_corridor_targets"] == 1
+    assert "规则要求停车" in blocked_safety["note"]
+
+
+def test_feedback_wait_budget_counts_simulation_time_not_attempts() -> None:
+    """同一个 wait 不应因为「又问了一次」就被判死，预算是仿真时长。"""
+    recorded = []
+    frame = np.zeros((4, 4, 3), dtype=np.uint8)
+    stopped = Action(throttle=0.0, brake=1.0, intent="STOP")
+
+    def run(budget_s):
+        executor = _ReviewExecutorStub(MissionState.EXECUTING)
+        loop = MissionFeedbackLoop(
+            executor, lambda request: '{"decision":"wait"}',
+            lambda kind, **fields: recorded.append({"event": kind, **fields}),
+            lambda frame_image, name: None, "前进24米",
+            timeout_s=5.0, max_observation_age_s=0.5, wait_budget_s=budget_s,
+        )
+        loop.note_event("route_leg_finished", timestamp=0.0)
+        timestamp = 0.0
+        try:
+            for _ in range(300):
+                timestamp += 0.1
+                loop.on_applied(
+                    SimpleNamespace(
+                        frame=frame, timestamp=timestamp, speed_mps=0.0, collision=False,
+                    ),
+                    stopped,
+                )
+                if loop._failure:
+                    break
+                time.sleep(0.001)
+        finally:
+            loop.close()
+        return loop._count, loop._failure, executor.failures
+
+    long_count, long_failure, long_fails = run(60.0)
+    assert long_failure is None
+    assert long_count >= 5          # 远超旧的 4 次尝试上限
+    assert not long_fails
+
+    short_count, short_failure, short_fails = run(0.5)
+    assert short_failure == "wait_budget"
+    assert short_count == 1
+    assert short_fails and short_fails[0]["code"].endswith("wait_budget")
+
+
+def test_bev_review_context_drops_ego_footprint_detections() -> None:
+    """六路融合会把自车车体检成目标；包络内的检测不得进入复查观测。"""
+    from campus_vla.mission.review import bev_review_context
+
+    context = {
+        "status": "complete", "sensor_frame": 7, "observation_age_s": 0.05,
+        "objects": [
+            {"class_name": "truck", "bev_x_m": -0.2, "bev_y_m": -1.3,
+             "source_camera_ids": ["right_rear"], "max_confidence": 0.9},
+            {"class_name": "car", "bev_x_m": 12.0, "bev_y_m": 3.0,
+             "source_camera_ids": ["front"], "max_confidence": 0.8},
+            {"class_name": "airplane", "bev_x_m": 50.8, "bev_y_m": -46.5,
+             "source_camera_ids": ["right_rear"], "max_confidence": 0.5},
+        ],
+    }
+    sample = bev_review_context(context, 1.0)
+    assert sample["detected_count"] == 1
+    assert sample["ego_footprint_filtered"] == 1
+    assert sample["range_filtered"] == 1
+    assert [item["class_name"] for item in sample["objects"]] == ["car"]
+
+
+def test_bev_review_context_marks_stale_sample_unavailable() -> None:
+    from campus_vla.mission.review import bev_review_context
+
+    context = {"status": "complete", "sensor_frame": 7, "observation_age_s": 9.0, "objects": []}
+    assert bev_review_context(context, 0.5)["status"] == "unavailable"
+
+
+class _ReviewExecutorStub:
+    """只提供 MissionFeedbackLoop 需要的执行器字段。"""
+
+    mission_id = "m-review"
+    route_history: list = []
+    plan = None
+    is_terminal = False
+    standstill_mps = 0.1
+
+    def __init__(self, state, strict: bool = False) -> None:
+        self.state = state
+        self.strict = strict
+        self.failures = []
+
+    def snapshot(self):
+        return SimpleNamespace(as_dict=lambda: {"state": self.state.value})
+
+    def fail(self, code, *args, **kwargs):
+        self.failures.append({"code": code, **kwargs})
+        if self.strict:
+            raise AssertionError(f"复查不应判失败: {code} {args} {kwargs}")
+
+    def command(self, *args, **kwargs):
+        raise AssertionError("复查不应发出监督命令")
+
+
+def test_feedback_keeps_answer_when_low_level_result_goes_stale_during_review() -> None:
+    """复查占用 GPU 时迟到的低层结果只留痕，不再让正在返回的回答失效。"""
+    recorded = []
+    started = threading.Event()
+    release = threading.Event()
+
+    def review(request):
+        started.set()
+        assert release.wait(2.0)
+        return '{"decision":"continue"}'
+
+    loop = MissionFeedbackLoop(
+        _ReviewExecutorStub(MissionState.EXECUTING), review,
+        lambda kind, **fields: recorded.append({"event": kind, **fields}),
+        lambda frame, name: None, "前进24米",
+        timeout_s=5.0, max_observation_age_s=0.5,
+    )
+    frame = np.zeros((4, 4, 3), dtype=np.uint8)
+    stopped = Action(throttle=0.0, brake=1.0, intent="STOP")
+    try:
+        loop.note_event("route_leg_finished", timestamp=1.0, station_id="sports-field")
+        loop.on_applied(
+            SimpleNamespace(frame=frame, timestamp=1.0, speed_mps=0.0, collision=False), stopped,
+        )
+        assert started.wait(1.0)
+        loop.on_inference_health(1.1, "stale_observation")
+        assert loop._incoming.empty()
+        assert any(item["event"] == "review_hold_interference" for item in recorded)
+        loop.on_inference_health(1.2, None)  # 之后确实拿到了有效推理
+        release.set()
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and not any(
+            item["event"] == "review_decision" for item in recorded
+        ):
+            loop.on_applied(
+                SimpleNamespace(frame=frame, timestamp=1.0, speed_mps=0.0, collision=False), stopped,
+            )
+            time.sleep(0.02)
+        assert [item["decision"] for item in recorded if item["event"] == "review_decision"] == [
+            "continue"
+        ]
+        assert not any(item["event"] == "review_superseded" for item in recorded)
+        loop.on_applied(
+            SimpleNamespace(frame=frame, timestamp=1.4, speed_mps=0.0, collision=False), stopped,
+        )
+        releases = [item for item in recorded if item["event"] == "review_released"]
+        assert len(releases) == 1
+        assert releases[0]["safety_observation_timestamp"] == 1.2
+    finally:
+        release.set()
+        loop.close()
 
 
 def test_route_plan_runs_through_executor_adapter_and_multiple_stops(tmp_path: Path) -> None:
