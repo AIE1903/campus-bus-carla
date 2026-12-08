@@ -34,21 +34,30 @@ MissionRule 任务动作 ＋ 现有 YOLO＋规则障碍动作 → 取更保守�
 
 ### 执行反馈模式
 
-`run_mission.py --planner qwen --mission-feedback` 在已有计划执行期间启用反馈复查。每段技能完成、
-障碍触发 `BLOCKED`、低层推理超时／过期／异常、外部暂停与恢复、碰撞及任务终态都能进入复查。
-同一时段发生的新事件会使尚未采用的旧决定失效。车辆保持制动，停稳后以当前前视图、
-触发事件、任务状态和剩余技能请求 Qwen。复查的 `front_safety` 来自通过低层时效校验的
-前视障碍适配器结果，区分 `clear`、`caution`、`blocked` 和 `unknown`，并附带原因和帧龄。
-过期或失败结果标为未知。模型返回严格的 `{"decision":"..."}`，可带一层外部代码围栏。
+`run_mission.py --planner qwen --mission-feedback` 在已有计划执行期间启用反馈复查。
+触发面只有两处：**每段技能完成（到站/到终点）** 与 **任务终态**。安全层介入（`BLOCKED`）、
+低层推理超时／过期、外部暂停与恢复都不再触发复查——介入解除后执行器会继续原计划，
+不需要模型重新确认；这样既减少与低层推理抢 GPU，也避免模型在有界等待里反复否决。
+车辆保持制动，停稳后以当前前视图、触发事件、任务状态和剩余技能请求 Qwen。复查的
+`front_safety` 来自通过低层时效校验的前视障碍适配器结果，区分 `clear`、`caution`、
+`blocked` 和 `unknown`，并附带原因和帧龄。过期或失败结果标为未知。模型返回严格的
+`{"decision":"..."}`，可带一层外部代码围栏。
 
 可通行状态允许 `continue`、`wait` 或 `abort`，其中 `continue` 继续经校验的既定任务，
-仍需收到有效的低层安全推理。占道未解除时可等待或终止。人工暂停及终态可确认，
-确认指令无法解除人工暂停。每次等待 2 仿真秒后重新取样，**等待预算按仿真时间计**
-（`--feedback-wait-budget-s` 默认 60 s），另设 20 次复查硬上限防止失控。
-过去按「单轮事件最多尝试 4 次」计数，而 `do_sample=False` 的模型对几乎不变的上下文
-会稳定给出同一个 `wait`，四站任务几乎必然被 4 次相同回答判失败（2026-12-07 实测）。
-超时、校验失败和等待超出预算保持停车，`--feedback-timeout-s` 默认 60 墙钟秒
-（真实 7B 单次复查实测 12–30 s，含首次视觉编码预热）。
+仍需收到有效的低层安全推理。**`wait` 是有界建议**：保持制动等待场景变化，到期由
+安全层仲裁。人工暂停及终态可确认，确认指令无法解除人工暂停。上下文没有变化时不重复发问，
+按 `--feedback-reask-heartbeat-s`（默认 10 仿真秒）心跳重问；`--feedback-wait-budget-s`
+默认 60 仿真秒，连续 4 次相同 `wait` 即可提前仲裁。超时与校验失败保持停车并判链路失败，
+`--feedback-timeout-s` 默认 60 墙钟秒（真实 7B 单次复查实测 12–30 s，含首次视觉编码预热）。
+
+等待预算到期（或连续相同 `wait` 达到阈值）后进入**安全层仲裁**：取最新有效低层推理，
+要求 `front_safety == clear` 且近场（纵向 12 m、横向 3 m）无 BEV 目标；满足则放行并记
+`review_released{release_reason:"safety_arbitration", front_safety, safety_observation_timestamp, waits}`，
+否则记 `review_safety_blocked` 并继续等新观测，**不判任务失败**。BEV 不可用时降级为只认
+`front_safety`，必须在事件里写 `bev_downgraded=true`。这套设计的不变量：模型永远不能解禁
+（放行必须有一份决定之后的生效低层推理）；仲裁只在车辆已停稳、低层 `clear`、近场无目标时发生；
+`abort` 仍有约束力；每次放行都记录「谁放行的」。安全层介入后的停车不会再让模型重新规划，
+因为执行器本来就会继续未完成的计划。
 
 反馈模式的初始规划和复查均在同一个独立 Qwen 进程的主线程运行，复用一份预热权重。
 车辆停稳后先等正在运行的低层推理结束，再把 GPU 让给 Qwen。复查返回后恢复低层推理，
@@ -59,9 +68,10 @@ MissionRule 任务动作 ＋ 现有 YOLO＋规则障碍动作 → 取更保守�
 
 复查请求里的 `front_safety` 不再只是一个 `clear`：`object_class/distance/lateral`、
 `in_corridor_targets`、`hazards/detections` 和一句话 `note`（例如「规则没有把任何目标
-判在本车道内，且不要求制动」）一起给出规则对具体目标的结论；`mission-review-v3` 提示词
-要求选 `wait` 时必须指名冲突目标并解释为什么与 `front_safety` 不同。起因是真实试跑里
-模型对停在站边的车辆连续 17–30 次回答 `wait`，而安全层同时给出 `clear`。
+判在本车道内，且不要求制动」）一起给出规则对具体目标的结论；`mission-review-v4` 提示词
+要求选 `wait` 时必须指名冲突目标并解释为什么与 `front_safety` 不同，并说明 `wait` 只是
+有界建议。起因是真实试跑里模型对停在站边的车辆连续 17–30 次回答 `wait`，而安全层同时
+给出 `clear`。
 进站停留（`route_state == dwelling`）期间不冻结执行器；`mission_override` 返回的 STOP 动作
 必须带上 `route_state/route_target/route_leg_index/route_dwell_left_s` 等字段。
 2026-12-07 实测 sports-field 的 dwell 被记成 4.5 s、后续站 1.9 s：复查 hold 期间逐帧

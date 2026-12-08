@@ -622,16 +622,41 @@ def feedback_check(case, run_dir: Path):
     submitted = [item for item in events if item.get("event") == "review_submitted"]
     decisions = [item for item in events if item.get("event") == "review_decision"]
     released = [item for item in events if item.get("event") == "review_released"]
+    continue_releases = [item for item in released if item.get("release_reason") == "continue"]
+    arbitration_releases = [
+        item for item in released if item.get("release_reason") == "safety_arbitration"
+    ]
+    safety_blocks = [item for item in events if item.get("event") == "review_safety_blocked"]
     requests = int(feedback.get("requests") or 0)
     minimum = int(expected.get("min_reviews") or 1)
     choices = [item.get("decision") for item in decisions]
     continues = {item.get("review_id"): item for item in decisions if item.get("decision") == "continue"}
+    decision_time = {item.get("review_id"): item.get("timestamp") for item in decisions}
     contexts = {item.get("review_id"): item.get("context") or {} for item in submitted}
     bevs = [(item.get("context") or {}).get("bev") for item in submitted]
     usable_bev = [
         bev for bev in bevs
         if isinstance(bev, dict) and bev.get("status") in ("complete", "unavailable")
     ]
+    same_review_ids = {item.get("review_id") for item in continue_releases} == set(continues)
+    continue_evidence = all(
+        isinstance(item.get("safety_observation_timestamp"), (int, float))
+        and isinstance(continues[item["review_id"]].get("timestamp"), (int, float))
+        and item["safety_observation_timestamp"] >= continues[item["review_id"]]["timestamp"]
+        for item in continue_releases
+    )
+    arbitration_evidence = all(
+        item.get("front_safety_status") == "clear"
+        and isinstance(item.get("safety_observation_timestamp"), (int, float))
+        and item.get("trigger") in ("wait_budget", "max_waits")
+        and int(item.get("waits") or 0) >= 1
+        and (
+            item.get("safety_observation_timestamp")
+            >= (decision_time.get(item.get("review_id")) or float("-inf"))
+        )
+        and (item.get("bev_status") == "complete" or item.get("bev_downgraded") is True)
+        for item in arbitration_releases
+    )
     checks = [
         {"name": "feedback:enabled", "actual": mission.get("feedback_enabled"),
          "ok": mission.get("feedback_enabled") is True},
@@ -639,22 +664,19 @@ def feedback_check(case, run_dir: Path):
         {"name": "feedback:submitted", "actual": len(submitted), "ok": len(submitted) == requests},
         {"name": "feedback:decisions", "actual": choices,
          "ok": all(choice in FEEDBACK_DECISIONS for choice in choices)},
-        {"name": "feedback:released", "actual": len(released),
-         "ok": len(released) == len(continues)
-         and {item.get("review_id") for item in released} == set(continues)
-         and all(
-             isinstance(item.get("safety_observation_timestamp"), (int, float))
-             and isinstance(continues[item["review_id"]].get("timestamp"), (int, float))
-             and item["safety_observation_timestamp"] >= continues[item["review_id"]]["timestamp"]
-             for item in released
-         )},
+        {"name": "feedback:released",
+         "actual": {"continue": len(continue_releases),
+                    "arbitration": len(arbitration_releases),
+                    "blocked": len(safety_blocks)},
+         "ok": same_review_ids and continue_evidence and arbitration_evidence},
         {"name": "feedback:failure", "actual": feedback.get("failure"),
          "ok": feedback.get("failure") in (None, "")},
     ]
     if station_count := expected.get("station_count"):
         departure_legs = [
-            contexts.get(item.get("review_id"), {}).get("route_legs_completed") for item in released
-        ]
+            contexts.get(item.get("review_id"), {}).get("route_legs_completed")
+            for item in continue_releases
+        ] + [item.get("route_legs_completed") for item in arbitration_releases]
         terminal_legs = [
             contexts.get(item.get("review_id"), {}).get("route_legs_completed")
             for item in decisions if item.get("decision") == "acknowledge"

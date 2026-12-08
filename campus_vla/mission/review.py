@@ -17,16 +17,19 @@ from .planner import PlannerWorkerError
 from .schema import TERMINAL_STATES, MissionState
 
 
-REVIEW_PROMPT_VERSION = "mission-review-v3"
-REVIEW_STATES = TERMINAL_STATES | {MissionState.BLOCKED, MissionState.PAUSED}
+REVIEW_PROMPT_VERSION = "mission-review-v4"
 WAIT_INTERVAL_S = 2.0
-#: 单次事件的等待预算按**仿真时间**计。真实 Qwen 在 `do_sample=False` 下对几乎
-#: 不变的上下文会稳定给出同一个 `wait`；按次数计预算会让 4 次一样的回答直接判
-#: 任务失败（2026-12-07 实测四站里必然出现）。改成给足时间，让场景自己变化。
+#: 单次事件的等待预算按**仿真时间**计；到期不再判任务失败，改由安全层仲裁。
 WAIT_BUDGET_S = 60.0
+#: 连续相同上下文的 wait 次数达到该值即提前仲裁，避免反复占用 GPU。
+ARBITRATION_MAX_WAITS = 4
+#: 仲裁要求的近场空窗（车体系，纵向/横向）。
+ARBITRATION_RANGE_X_M = 12.0
+ARBITRATION_RANGE_Y_M = 3.0
+#: 上下文没变时的最小重问间隔（仿真秒）。
+REASK_HEARTBEAT_S = 10.0
 #: 硬上限，防止靠仿真时间也停不下来（异常保护，不是正常路径）。
 MAX_REVIEW_ATTEMPTS = 20
-REVIEW_INTERFERENCE = frozenset({"stale_observation", "inference_timeout"})
 
 
 @dataclass(frozen=True)
@@ -192,9 +195,22 @@ class MissionFeedbackLoop:
         read_bev: Optional[Callable[[Any], dict]] = None,
         serialize_inference: bool = False,
         wait_budget_s: float = WAIT_BUDGET_S,
+        arbitration_max_waits: int = ARBITRATION_MAX_WAITS,
+        arbitration_range_x_m: float = ARBITRATION_RANGE_X_M,
+        arbitration_range_y_m: float = ARBITRATION_RANGE_Y_M,
+        reask_heartbeat_s: float = REASK_HEARTBEAT_S,
     ) -> None:
         if not math.isfinite(wait_budget_s) or wait_budget_s <= 0.0:
             raise ValueError("复查等待预算必须是正有限数")
+        if int(arbitration_max_waits) < 1:
+            raise ValueError("仲裁前的最大等待次数必须是正整数")
+        for name, value in (
+            ("近场纵向范围", arbitration_range_x_m),
+            ("近场横向范围", arbitration_range_y_m),
+            ("重问心跳", reask_heartbeat_s),
+        ):
+            if not math.isfinite(float(value)) or float(value) <= 0.0:
+                raise ValueError(f"{name}必须是正有限数")
         self.executor = executor
         self.review = review
         self.record = record
@@ -205,6 +221,10 @@ class MissionFeedbackLoop:
         self.read_bev = read_bev
         self.serialize_inference = serialize_inference
         self.wait_budget_s = float(wait_budget_s)
+        self.arbitration_max_waits = int(arbitration_max_waits)
+        self.arbitration_range_x_m = float(arbitration_range_x_m)
+        self.arbitration_range_y_m = float(arbitration_range_y_m)
+        self.reask_heartbeat_s = float(reask_heartbeat_s)
         self._event_started_at: Optional[float] = None
         self._incoming: SimpleQueue[dict] = SimpleQueue()
         self._events: list[dict] = []
@@ -227,6 +247,13 @@ class MissionFeedbackLoop:
         self._failure: Optional[str] = None
         self._pending_at_end = False
         self._hold_interference = 0
+        self._waits = 0
+        self._last_ask_signature: Optional[str] = None
+        self._last_ask_at: Optional[float] = None
+        self._last_arbitration_at: Optional[float] = None
+        self._arbitrations = 0
+        self._arbitration_downgrades = 0
+        self._safety_blocks = 0
 
     def holding(self) -> bool:
         return not self._closed and (self._has_work or not self._incoming.empty())
@@ -241,12 +268,15 @@ class MissionFeedbackLoop:
     def note_event(self, event: str, **fields: Any) -> None:
         # Executor events can arrive from the inference worker. Do not call
         # back into the executor or run the model on that thread.
-        reason = fields.get("reason", "")
-        if event == "route_leg_finished" or (
-            event == "state_transition" and not reason.startswith("feedback_")
-            and (fields.get("to_state") in REVIEW_STATES or reason == "resume")
-        ):
+        #: 复查只在阶段任务完成（到站/到终点）与任务终态时跟进。
+        #: 安全层介入解除后执行器会继续原计划，暂停/恢复同理，都不需要模型重新确认；
+        #: 这样既减少 GPU 争用，也避免模型在有界等待里反复否决。
+        if event == "route_leg_finished":
             self._incoming.put({"event": event, **fields})
+        elif event == "state_transition":
+            reason = str(fields.get("reason", ""))
+            if fields.get("to_state") in TERMINAL_STATES and not reason.startswith("feedback_"):
+                self._incoming.put({"event": event, **fields})
 
     def on_inference_health(
         self, timestamp: float, failure: Optional[str], action: Optional[Action] = None,
@@ -260,20 +290,12 @@ class MissionFeedbackLoop:
         else:
             self._last_valid_inference = -math.inf
             self._front_safety = {"status": "unknown", "reason": failure}
-            if failure != self._last_protection:
-                if self._future is not None and failure in REVIEW_INTERFERENCE:
-                    # 复查与低层推理共用 GPU，复查期间迟到的结果会退化为 STOP，
-                    # 而车辆此时已被强制制动。把它当成「新事件」会让正在返回的
-                    # 回答永远失效（实测每次 12 s 一轮、连续 15 次 superseded），
-                    # 因此只计数留痕；放行仍然要求复查之后取得的有效低层推理。
-                    self._hold_interference += 1
-                    self._record(
-                        "review_hold_interference", reason=failure, timestamp=timestamp,
-                    )
-                else:
-                    self._incoming.put({
-                        "event": "safety_intervention", "timestamp": timestamp, "reason": failure,
-                    })
+            if self._future is not None and failure != self._last_protection:
+                # 复查与低层推理共用 GPU：复查期间的迟到只留痕，不再作为复查事件。
+                self._hold_interference += 1
+                self._record(
+                    "review_hold_interference", reason=failure, timestamp=timestamp,
+                )
         self._last_protection = failure
 
     def _front_safety_context(self, now_s: float) -> dict:
@@ -286,6 +308,80 @@ class MissionFeedbackLoop:
         return {
             **self._front_safety, "observation_timestamp": timestamp, "observation_age_s": age_s,
         }
+
+    def _cheap_signature(self, result: Any) -> str:
+        """只用车体状态与安全层结论算签名，不采样 BEV（避免每 2 s 占一次 GPU）。"""
+        snapshot = self.executor.snapshot()
+        safety = self._front_safety_context(result.timestamp)
+        return "|".join((
+            str(snapshot.route_state),
+            str(len(self.executor.route_history)),
+            str(snapshot.state),
+            str(safety.get("status")),
+            str(safety.get("reason")),
+            str(len(self._events)),
+        ))
+
+    def _heartbeat_due(self, now_s: float) -> bool:
+        return (
+            self._last_ask_at is None
+            or now_s - self._last_ask_at >= self.reask_heartbeat_s
+        )
+
+    def _try_arbitrate(
+        self, result: Any, *, waited_s: Optional[float], trigger: str,
+    ) -> None:
+        """等待到期后由安全层裁决：低层 clear 且近场无目标才放行。"""
+        self._last_arbitration_at = result.timestamp
+        safety = self._front_safety_context(result.timestamp)
+        fresh = (
+            math.isfinite(self._last_valid_inference)
+            and 0.0 <= result.timestamp - self._last_valid_inference <= self.max_observation_age_s
+        )
+        bev = self.read_bev(result) if self.read_bev is not None else None
+        near: list[dict] = []
+        downgraded = False
+        bev_status = None
+        if isinstance(bev, dict):
+            bev_status = bev.get("status")
+            if bev_status == "complete":
+                near = [
+                    item for item in (bev.get("objects") or [])
+                    if abs(float(item["bev_x_m"])) <= self.arbitration_range_x_m
+                    and abs(float(item["bev_y_m"])) <= self.arbitration_range_y_m
+                ]
+            else:
+                downgraded = True
+        else:
+            downgraded = True
+        payload = {
+            "trigger": trigger,
+            "waited_s": None if waited_s is None else round(float(waited_s), 2),
+            "waits": self._waits,
+            "front_safety_status": safety.get("status"),
+            "front_safety_reason": safety.get("reason"),
+            "front_safety_note": safety.get("note"),
+            "safety_observation_timestamp": (
+                self._last_valid_inference if math.isfinite(self._last_valid_inference) else None
+            ),
+            "bev_status": bev_status,
+            "near_field_objects": near[:4],
+            "bev_downgraded": downgraded,
+            "route_legs_completed": len(self.executor.route_history),
+        }
+        if safety.get("status") == "clear" and fresh and not near:
+            self._arbitrations += 1
+            if downgraded:
+                self._arbitration_downgrades += 1
+            self._record(
+                "review_released", timestamp=result.timestamp,
+                release_reason="safety_arbitration", **payload,
+            )
+            self._clear()
+            return
+        self._safety_blocks += 1
+        self._record("review_safety_blocked", timestamp=result.timestamp, **payload)
+        self._retry_at = result.timestamp + WAIT_INTERVAL_S
 
     def _record(self, event: str, **data: Any) -> None:
         self.record(
@@ -334,6 +430,8 @@ class MissionFeedbackLoop:
             allowed_decisions=list(allowed), context=context,
         )
         self._deadline = time.monotonic() + self.timeout_s
+        self._last_ask_at = result.timestamp
+        self._last_ask_signature = self._cheap_signature(result)
         self._future = self._pool.submit(self._call, self._request)
 
     def _clear(self) -> None:
@@ -343,6 +441,10 @@ class MissionFeedbackLoop:
         self._drain_deadline = None
         self._has_work = False
         self._event_started_at = None
+        self._waits = 0
+        self._last_ask_signature = None
+        self._last_ask_at = None
+        self._last_arbitration_at = None
 
     def _fail(self, code: str, now_s: float, **details: Any) -> None:
         self._failure = code
@@ -370,6 +472,10 @@ class MissionFeedbackLoop:
             self._attempts = 0
             self._retry_at = 0.0
             self._event_started_at = result.timestamp
+            self._waits = 0
+            self._last_ask_signature = None
+            self._last_ask_at = None
+            self._last_arbitration_at = None
         if not self._has_work:
             return
         now = time.monotonic()
@@ -404,6 +510,7 @@ class MissionFeedbackLoop:
                 self._terminal_acknowledged = self.executor.is_terminal
                 self._clear()
             elif choice == "wait":
+                self._waits += 1
                 self._retry_at = result.timestamp + WAIT_INTERVAL_S
             else:
                 self._approved_at = result.timestamp
@@ -415,6 +522,7 @@ class MissionFeedbackLoop:
                     and self._last_valid_inference >= self._approved_at
                     and 0.0 <= age <= self.max_observation_age_s):
                 self._record("review_released", timestamp=result.timestamp,
+                             release_reason="continue",
                              safety_observation_timestamp=self._last_valid_inference)
                 self._clear()
             elif now >= self._deadline:
@@ -429,10 +537,22 @@ class MissionFeedbackLoop:
             None if self._event_started_at is None
             else result.timestamp - self._event_started_at
         )
-        if waited_s is not None and waited_s > self.wait_budget_s:
-            self._fail("wait_budget", result.timestamp, waited_s=round(waited_s, 2))
-        elif self._attempts >= MAX_REVIEW_ATTEMPTS:
+        same_context = self._cheap_signature(result) == self._last_ask_signature
+        over_budget = waited_s is not None and waited_s > self.wait_budget_s
+        if self._attempts >= MAX_REVIEW_ATTEMPTS:
+            # 安全网：正常路径会先走仲裁，这里只拦异常循环。
             self._fail("attempt_budget", result.timestamp, attempts=self._attempts)
+        elif over_budget or (self._waits >= self.arbitration_max_waits and same_context):
+            if (same_context and self._last_arbitration_at is not None
+                    and result.timestamp - self._last_arbitration_at < self.reask_heartbeat_s):
+                return
+            self._try_arbitrate(
+                result, waited_s=waited_s,
+                trigger="wait_budget" if over_budget else "max_waits",
+            )
+        elif same_context and not self._heartbeat_due(result.timestamp):
+            # 上下文没变：先不问，省一次六路采样与一次生成。
+            return
         elif self.serialize_inference and inference_pending:
             if self._drain_deadline is None:
                 self._drain_deadline = now + self.timeout_s
@@ -464,4 +584,8 @@ class MissionFeedbackLoop:
             "hold_interference": self._hold_interference,
             "serialized_inference": self.serialize_inference,
             "wait_budget_s": self.wait_budget_s,
+            "arbitrations": self._arbitrations,
+            "arbitration_downgrades": self._arbitration_downgrades,
+            "safety_blocks": self._safety_blocks,
+            "waits": self._waits,
         }

@@ -105,6 +105,8 @@ def run_mission_session(
     mission_feedback: bool = False,
     feedback_timeout_s: float = 60.0,
     feedback_wait_budget_s: float = 60.0,
+    feedback_arbitration_max_waits: int = 4,
+    feedback_reask_heartbeat_s: float = 10.0,
     feedback_bev_bridge: Any = None,
 ) -> Dict[str, Any]:
     """跑一次任务会话；返回 ``mission`` 总结和底层 ``loop`` 统计。
@@ -134,6 +136,10 @@ def run_mission_session(
         raise ValueError("反馈超时必须为正有限数")
     if not math.isfinite(feedback_wait_budget_s) or feedback_wait_budget_s <= 0.0:
         raise ValueError("反馈等待预算必须为正有限数")
+    if int(feedback_arbitration_max_waits) < 1:
+        raise ValueError("仲裁前的最大等待次数必须是正整数")
+    if not math.isfinite(feedback_reask_heartbeat_s) or feedback_reask_heartbeat_s <= 0.0:
+        raise ValueError("复查重问心跳必须为正有限数")
     if mission_feedback and not callable(getattr(planner, "review", None)):
         raise ValueError("任务反馈需要实现 review() 的规划器")
     if feedback_bev_bridge is not None and not mission_feedback:
@@ -525,6 +531,8 @@ def run_mission_session(
             read_bev=read_review_bev if feedback_bev_bridge is not None else None,
             serialize_inference=serialize_review_inference,
             wait_budget_s=feedback_wait_budget_s,
+            arbitration_max_waits=feedback_arbitration_max_waits,
+            reask_heartbeat_s=feedback_reask_heartbeat_s,
         )
     adapter = MissionAdapter(
         executor, obstacle_adapter, rule=executor.rule,

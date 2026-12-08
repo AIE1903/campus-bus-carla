@@ -578,7 +578,8 @@ def test_campus_feedback_accepts_one_departure_and_one_terminal_review_for_two_s
             "route_legs_completed": 1, "bev": {"status": "complete"},
         }},
         {"event": "review_decision", "review_id": "a", "decision": "continue", "timestamp": 6.0},
-        {"event": "review_released", "review_id": "a", "safety_observation_timestamp": 6.1},
+        {"event": "review_released", "review_id": "a", "safety_observation_timestamp": 6.1,
+         "release_reason": "continue"},
         {"event": "review_submitted", "review_id": "b", "context": {
             "route_legs_completed": 2, "bev": {"status": "complete"},
         }},
@@ -590,6 +591,16 @@ def test_campus_feedback_accepts_one_departure_and_one_terminal_review_for_two_s
     monkeypatch.setattr(campus_accept, "load_run", lambda _: (evidence, []))
     assert feedback_check(case, Path("unused"))[0] == []
     events[2]["safety_observation_timestamp"] = 5.9
+    assert any("feedback:released" in error for error in feedback_check(case, Path("unused"))[0])
+    events[2]["safety_observation_timestamp"] = 6.1
+    events.append({
+        "event": "review_released", "review_id": "b",
+        "release_reason": "safety_arbitration", "front_safety_status": "clear",
+        "safety_observation_timestamp": 8.0, "trigger": "wait_budget", "waits": 2,
+        "bev_status": "complete", "bev_downgraded": False, "route_legs_completed": 2,
+    })
+    assert feedback_check(case, Path("unused"))[0] == []
+    events[-1]["front_safety_status"] = "blocked"
     assert any("feedback:released" in error for error in feedback_check(case, Path("unused"))[0])
 
 

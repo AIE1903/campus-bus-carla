@@ -178,7 +178,11 @@ def main() -> int:
     parser.add_argument("--feedback-timeout-s", type=float, default=60.0,
                         help="一次任务反馈或等待有效底层安全结果的墙钟上限")
     parser.add_argument("--feedback-wait-budget-s", type=float, default=60.0,
-                        help="单次事件允许等待的仿真时长；超时保持停车并判 wait_budget")
+                        help="单次事件允许等待的仿真时长；超时交安全层仲裁，不再判任务失败")
+    parser.add_argument("--feedback-arbitration-max-waits", type=int, default=4,
+                        help="连续相同上下文的 wait 达到该次数即提前交安全层仲裁")
+    parser.add_argument("--feedback-reask-heartbeat-s", type=float, default=10.0,
+                        help="上下文未变化时的最小重问间隔（仿真秒）")
     parser.add_argument("--duration", type=float, default=120.0,
                         help="任务最长仿真时长（秒）")
     parser.add_argument("--hold-s", type=float, default=MISSION_POST_FAILURE_HOLD_S,
@@ -226,6 +230,10 @@ def main() -> int:
         parser.error("--feedback-timeout-s 必须为正有限数")
     if not math.isfinite(args.feedback_wait_budget_s) or args.feedback_wait_budget_s <= 0.0:
         parser.error("--feedback-wait-budget-s 必须为正有限数")
+    if args.feedback_arbitration_max_waits < 1:
+        parser.error("--feedback-arbitration-max-waits 必须是正整数")
+    if not math.isfinite(args.feedback_reask_heartbeat_s) or args.feedback_reask_heartbeat_s <= 0.0:
+        parser.error("--feedback-reask-heartbeat-s 必须为正有限数")
     bev_enabled = args.bev_readonly or args.feedback_bev
     if args.bev_record_images and not bev_enabled:
         parser.error("--bev-record-images 需要 --bev-readonly 或 --feedback-bev")
@@ -401,6 +409,9 @@ def main() -> int:
             "mission_feedback": {
                 "enabled": args.mission_feedback,
                 "timeout_s": args.feedback_timeout_s,
+                "wait_budget_s": args.feedback_wait_budget_s,
+                "arbitration_max_waits": args.feedback_arbitration_max_waits,
+                "reask_heartbeat_s": args.feedback_reask_heartbeat_s,
                 "bev": args.feedback_bev,
             },
             "bev_observation": (
@@ -469,6 +480,8 @@ def main() -> int:
                 mission_feedback=args.mission_feedback,
                 feedback_timeout_s=args.feedback_timeout_s,
                 feedback_wait_budget_s=args.feedback_wait_budget_s,
+                feedback_arbitration_max_waits=args.feedback_arbitration_max_waits,
+                feedback_reask_heartbeat_s=args.feedback_reask_heartbeat_s,
                 feedback_bev_bridge=bev_bridge if args.feedback_bev else None,
             )
             executed = result["mission"].get("executed_plan") or {}
