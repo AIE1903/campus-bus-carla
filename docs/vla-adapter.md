@@ -90,20 +90,28 @@ Action(throttle, brake, steer, intent)
 `UniDriveVLAAdapter(lateral_sign=-1.0)`，一行的事。
 它也会写进 `Action.meta["lateral_sign"]`，事后能看出这条记录用的是哪个符号。
 
-## 5. 待核对清单（要 GPU 才能做）
+## 5. 五项目径：全部已核对（2026-12-07）
 
-带 ⚠️ 的是**猜的**，实现里已经参数化，但默认值未经实测：
+原先这里是一张"带 ⚠️ 的猜测清单"。现在五项都有据，来源分三类：**实测**、**读官方源码**、
+**明确偏离**。
 
-| # | 项 | 当前取值 | 怎么核 |
+| # | 项 | 结论 | 依据 |
 |---|---|---|---|
-| 1 | ⚠️ 历史帧数 | `history_len=4` | 对官方 `unidrivevla_b2d_agent.py` 的输入张量形状 |
-| 2 | ⚠️ 六路键名与顺序 | `DEFAULT_CAMERA_ORDER` | 同上；键名要按官方 dataset 的 `cam_types` 对齐 |
-| 3 | ⚠️ 取哪个输出头 | 由 planner 决定（`final_planning` / `plan_speed_5hz` / `plan_spat_2m`） | 跑一次真实前向，看下游实际读哪个 |
-| 4 | ⚠️ `lateral_sign` | `+1.0` | 右弯对比真值 yaw |
-| 5 | 分辨率与归一化 | 由 planner 负责 | 本仓库 640×360，官方 1600×900，适配器不插值 |
+| 1 | 历史帧数 | **1** —— 每路只取当前 tick 一帧 | 官方 `unidrivevla_b2d_agent.py` 逐相机 `inputs['img'].append(tick_data['imgs'][cam])`，**没有时间维** |
+| 2 | 六路键名与顺序 | 官方是 `CAM_FRONT, CAM_FRONT_LEFT, CAM_FRONT_RIGHT, CAM_BACK, CAM_BACK_LEFT, CAM_BACK_RIGHT` | 官方 agent 的 `CAMERA` 常量。**适配器用的是位置名**（`front`/`front_left`/…），绑 planner 时要映射到这套键 |
+| 3 | 取哪个输出头 | **`final_planning`** | 实测 `out[0]['img_bbox'].keys() == ['final_planning']`，形状 `(6,2)` |
+| 4 | `lateral_sign` | **`+1.0`（x 正 = 右）** —— 不再是猜测 | 官方 `pid_controller.py:215`：`angle = π/2 − atan2(前向, 侧向)`；侧向为正 → `angle` 为正 → `steer` 为正（= 右） |
+| 5 | 分辨率与 fov | **⚠️ 我们与官方不同** | 官方 **1600×900**，fov 为 front **110°**、其余 **70°**；本仓库 `camera_specs` 默认 **640×360、fov 全 110°** |
 
-第 1、2 条写错的后果是「模型能跑、但输入是错的」——这种错不会报异常，只会让分数变差。
-所以它们在文档里单列，不许当成「已经实现」上报。
+### 关于第 5 条的措辞纪律
+
+分辨率和 fov 都与官方不同 ⇒ **不能说"输入条件与官方一致"**。两条路：
+
+- 录制时把六路分辨率与 fov 对齐到官方值（更干净，GPU 压力更大）；
+- 或者保持现状，但报告里必须写明偏离，并且**不与任何官方数字比较**。
+
+`lateral_sign` 校准掉之后，适配器里就只剩"分辨率与归一化"这一项是环境相关的外部条件，
+其余四项目径都已经钉死在代码或注释里。
 
 ## 6. 一个还没定的接口问题：六路图像放哪
 
