@@ -1,0 +1,45 @@
+{
+  "require_verified": true,
+  "stations": [
+    {
+      "station_id": "sports-field",
+      "route_id": "undergarden_adjusted_v1",
+      "s_m": 145.358991,
+      "stop_radius_m": 5.0,
+      "dwell_s": 5.0,
+      "label": "sports-field",
+      "verified": true,
+      "coordinate_frame": "carla_world"
+    },
+    {
+      "station_id": "road-12-mid",
+      "route_id": "undergarden_adjusted_v1",
+      "s_m": 341.981272,
+      "stop_radius_m": 5.0,
+      "dwell_s": 5.0,
+      "label": "road-12-mid",
+      "verified": true,
+      "coordinate_frame": "carla_world"
+    },
+    {
+      "station_id": "basketball-courts",
+      "route_id": "undergarden_adjusted_v1",
+      "s_m": 467.753881,
+      "stop_radius_m": 5.0,
+      "dwell_s": 5.0,
+      "label": "basketball-courts",
+      "verified": true,
+      "coordinate_frame": "carla_world"
+    },
+    {
+      "station_id": "main-straight",
+      "route_id": "undergarden_adjusted_v1",
+      "s_m": 691.811899,
+      "stop_radius_m": 5.0,
+      "dwell_s": 5.0,
+      "label": "main-straight",
+      "verified": true,
+      "coordinate_frame": "carla_world"
+    }
+  ]
+}

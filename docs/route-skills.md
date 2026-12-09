@@ -1,6 +1,6 @@
 # 路线与车站技能：`follow_route` / `stop_at_station`
 
-> **状态：离线实现与任务层接线完成；有序路线计划、执行器、CLI、记录和 dwell 后起步已有平面 FakeEnv 端到端用例，未在真实 CARLA 中跑过。**
+> **状态：除平面 FakeEnv 端到端用例外，`campus-accept-20261209` 的默认单次规划路径已通过真实校园 c01 两站／c02 四站验收，包含停站 dwell、再起步与零碰撞；停站反馈实验的末段控制余量不在该通过结论内。**
 > 依赖 `EgoTrajectory`（PR #17）；任务层的 `follow_route(...)`／`stop_at_station(...)`
 > 指令与状态机在 PR #16，本模块只提供可被它包一层的纯逻辑。
 

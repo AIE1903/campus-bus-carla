@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import dataclasses
+import queue
+import threading
+from collections import deque
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from campus_vla.bev.contracts import DEFAULT_CAMERA_IDS, CameraFrame, EgoPose
+from campus_vla.bev.history import CameraHistory
 from campus_vla.bev.rig import (
     PLACEHOLDER_VERSION,
     assemble_multi_camera_frame,
@@ -14,6 +20,64 @@ from campus_vla.bev.rig import (
     placeholder_specs,
     validate_rig,
 )
+from campus_vla.sim.world import BEV_FRAME_HISTORY, CarlaEnv
+
+
+def test_carla_rgb_timestamp_and_delayed_frame_use_matching_pose():
+    env = CarlaEnv.__new__(CarlaEnv)
+    env._carla = SimpleNamespace(ColorConverter=SimpleNamespace(Raw=0))
+    spec = placeholder_specs()[0]
+    env._bev_history = CameraHistory((spec,), max_frames=BEV_FRAME_HISTORY)
+    env._bev_cameras = {"front": object()}
+    env._bev_lock = threading.Lock()
+    pose = EgoPose(sensor_frame=40, sim_timestamp=4.0, x_m=1.0, y_m=2.0,
+                   z_m=0.0, roll_deg=0.0, pitch_deg=0.0, yaw_deg=0.0)
+    env._bev_poses = deque([pose])
+    env.world = SimpleNamespace(get_snapshot=lambda: SimpleNamespace(frame=43))
+    on_image = env._make_bev_callback(spec)
+    for frame, timestamp in [(40, 4.0), (41, 4.05)]:
+        on_image(SimpleNamespace(frame=frame, timestamp=timestamp, width=1, height=1,
+                                 raw_data=bytes([1, 2, 3, 0]), convert=lambda _: None))
+
+    batch = env.multi_camera_frame(frame_delay=3)
+    assert batch.target_frame == 40 and batch.ego_pose == pose
+    assert len(batch.frames) == 1 and batch.frames[0].sim_timestamp == 4.0
+    assert batch.frames[0].image.tolist() == [[[3, 2, 1]]]
+    assert env.ego_pose_at(40) == pose
+    sync = env.multi_camera_frame_at(40)
+    assert sync.complete and sync.target_timestamp == pytest.approx(4.0)
+
+
+def test_front_image_hold_last_returns_rgb_and_preserves_sensor_stamp():
+    env = CarlaEnv.__new__(CarlaEnv)
+    env._images = queue.Queue()
+    env._last_image = None
+    env._last_image_stamp = None
+    older = np.full((1, 1, 3), 10, dtype=np.uint8)
+    newer = np.full((1, 1, 3), 20, dtype=np.uint8)
+    env._images.put((40, 4.0, older))
+    env._images.put((41, 4.05, newer))
+
+    assert env._next_image() is newer
+    assert env._last_image_stamp == (41, 4.05)
+    assert env._next_image() is newer
+    assert env._last_image_stamp == (41, 4.05)
+
+
+def test_planning_ignores_frames_captured_during_scene_setup():
+    env = CarlaEnv.__new__(CarlaEnv)
+    env.world = SimpleNamespace(get_snapshot=lambda: SimpleNamespace(frame=40))
+    hold = object()
+    final_observation = object()
+    stamps = iter([(39, 3.95), (40, 4.0), (41, 4.05)])
+
+    def tick(action):
+        assert action is hold
+        env._last_image_stamp = next(stamps)
+        return final_observation
+
+    env.tick = tick
+    assert env.planning_observation(hold) == (final_observation, 41, 4.05)
 
 
 def _frame(camera_id: str, frame: int = 40, ts: float = 4.0) -> CameraFrame:

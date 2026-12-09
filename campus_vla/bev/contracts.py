@@ -133,6 +133,7 @@ class EgoPose:
     yaw_deg: float
     coordinate_frame: str = "carla_world"
     config_version: str = "v1"
+    speed_mps: Optional[float] = None
 
     def __post_init__(self) -> None:
         if self.sensor_frame < 0 or not math.isfinite(float(self.sim_timestamp)):
@@ -147,11 +148,15 @@ class EgoPose:
         )
         if not all(math.isfinite(float(value)) for value in values):
             raise ValueError("EgoPose 位姿必须为有限数")
+        if self.speed_mps is not None and (
+            not math.isfinite(float(self.speed_mps)) or self.speed_mps < 0.0
+        ):
+            raise ValueError("EgoPose 速度必须是非负有限数或 None")
         if not self.coordinate_frame or not self.config_version:
             raise ValueError("EgoPose 坐标系和配置版本不能为空")
 
     def as_dict(self) -> dict:
-        return {
+        result = {
             "sensor_frame": self.sensor_frame,
             "sim_timestamp": self.sim_timestamp,
             "position_m": [self.x_m, self.y_m, self.z_m],
@@ -159,6 +164,9 @@ class EgoPose:
             "coordinate_frame": self.coordinate_frame,
             "config_version": self.config_version,
         }
+        if self.speed_mps is not None:
+            result["speed_mps"] = self.speed_mps
+        return result
 
 
 @dataclass(frozen=True)

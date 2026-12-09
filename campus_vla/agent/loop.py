@@ -58,6 +58,11 @@ class AgentLoop:
         on_tick: Optional[Callable[[float], None]] = None,
         initial_action: Optional[Action] = None,
         control_override: Optional[Callable[[], Optional[ControlOverride]]] = None,
+        observation_context: Optional[Callable[[Any], dict]] = None,
+        *,
+        on_applied: Optional[Callable[[Any, Action, bool], None]] = None,
+        on_inference_health: Optional[Callable[[float, Optional[str], Optional[Action]], None]] = None,
+        allow_inference_submission: Optional[Callable[[], bool]] = None,
     ) -> None:
         if max_inference_s <= 0.0 or max_observation_age_s <= 0.0:
             raise ValueError("推理超时和观测有效期必须为正数")
@@ -73,6 +78,10 @@ class AgentLoop:
         self.initial_action = initial_action
         #: 每个控制帧和采用异步结果前调用；返回非空时强制覆盖旧动作。
         self.control_override = control_override
+        self.on_applied = on_applied
+        self.on_inference_health = on_inference_health
+        self.allow_inference_submission = allow_inference_submission
+        self.observation_context = observation_context
         self._inference_seq = 0
 
     def _safe_act(self, obs: Observation) -> InferenceResult:
@@ -142,6 +151,19 @@ class AgentLoop:
         ego_state = getattr(result, "ego_state", None)
         if ego_state is not None:
             extra["ego_state"] = ego_state
+        if self.observation_context is not None:
+            try:
+                context = self.observation_context(result)
+                if not isinstance(context, dict):
+                    raise TypeError("observation_context 必须返回 dict")
+                extra.update(context)
+            except Exception as exc:  # noqa: BLE001 - 只读上下文不能击穿控制链
+                extra["observation_context_error"] = f"{type(exc).__name__}: {exc}"
+                self._record_event(
+                    "observation_context_error",
+                    timestamp=result.timestamp,
+                    error=extra["observation_context_error"],
+                )
         return Observation(
             timestamp=result.timestamp,
             frame=result.frame,
@@ -158,6 +180,8 @@ class AgentLoop:
     def _timeout_action(self, handle: _InferenceHandle) -> tuple[Action, dict]:
         if not handle.timed_out:
             handle.timed_out = True
+            if self.on_inference_health is not None and not handle.overridden:
+                self.on_inference_health(self.env.world_time, "inference_timeout", None)
             self._record_event(
                 "inference_timeout",
                 timestamp=self.env.world_time,
@@ -281,6 +305,8 @@ class AgentLoop:
                         0.0, self.env.world_time - observation_timestamp
                     )
                     if observation_age_s > self.max_observation_age_s:
+                        if self.on_inference_health is not None:
+                            self.on_inference_health(self.env.world_time, "stale_observation", None)
                         stale_action_expiries += 1
                         action = self._stop()
                         action_context = {
@@ -320,6 +346,8 @@ class AgentLoop:
                 collisions += int(result.collision)
                 if self.on_tick is not None:
                     self.on_tick(result.timestamp)
+                if self.on_applied is not None:
+                    self.on_applied(result, applied, future is not None and not future.done())
                 if self.recorder is not None:
                     self.recorder.write(result, applied, decision=applied_context)
 
@@ -385,6 +413,8 @@ class AgentLoop:
                             inference_id=handle.inference_id,
                         )
                     elif outcome.error is not None:
+                        if self.on_inference_health is not None:
+                            self.on_inference_health(result.timestamp, "adapter_error", None)
                         errors += 1
                         action = outcome.action
                         action_context = {
@@ -399,6 +429,8 @@ class AgentLoop:
                             current_override is None,
                         )
                     elif observation_age_s > self.max_observation_age_s:
+                        if self.on_inference_health is not None:
+                            self.on_inference_health(result.timestamp, "stale_observation", None)
                         stale += 1
                         action = self._stop()
                         action_context = {
@@ -413,6 +445,8 @@ class AgentLoop:
                         )
                     else:
                         action = outcome.action
+                        if self.on_inference_health is not None:
+                            self.on_inference_health(handle.observation.timestamp, None, action)
                         if current_override is None:
                             vla_calls += 1
                         action_context = {
@@ -434,7 +468,9 @@ class AgentLoop:
                 elif future is not None:
                     held += 1
 
-                if future is None:
+                if future is None and (
+                    self.allow_inference_submission is None or self.allow_inference_submission()
+                ):
                     submit_override = override
                     if submit_override is None:
                         submit_override = self._check_override()

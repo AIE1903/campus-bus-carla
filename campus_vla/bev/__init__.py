@@ -16,6 +16,7 @@ from .geometry import (
     project_vehicle_ground_point,
     vehicle_to_camera_ground,
 )
+from .observation import ReadonlyBevBridge
 from .runtime import BevRuntime, evaluate_bev_result, truth_from_actors
 from .sync import SyncResult, synchronize_frames
 
@@ -32,6 +33,7 @@ __all__ = [
     "EGO_COORDINATE_FRAME",
     "EgoPose",
     "MultiCameraFrame",
+    "ReadonlyBevBridge",
     "SyncResult",
     "camera_ground_to_vehicle",
     "evaluate_bev_result",

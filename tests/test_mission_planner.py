@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from campus_vla.mission.qwen_planner import (  # noqa: E402
     QwenMissionPlanner,
     _system_prompt,
 )
+from campus_vla.mission.review import MissionReviewRequest, bev_review_context  # noqa: E402
 from campus_vla.mission.schema import MissionRequest  # noqa: E402
 from campus_vla.temporal.history import ObservationHistory  # noqa: E402
 from campus_vla.vla.base import Observation  # noqa: E402
@@ -34,6 +36,51 @@ def _request(**overrides) -> MissionRequest:
     }
     payload.update(overrides)
     return MissionRequest(**payload)
+
+
+def test_qwen_review_consumes_bev_and_execution_result():
+    class FakeQwen(QwenMissionPlanner):
+        def _load(self):
+            pass
+
+        def _generate_messages(self, messages, max_new_tokens):
+            self.messages = messages
+            return '{"decision":"wait"}'
+
+    sample = {
+        "status": "complete",
+        "sensor_frame": 156,
+        "observation_age_s": 0.15,
+        "objects": [{
+            "class_name": "person", "bev_x_m": 4.0, "bev_y_m": -2.0,
+            "source_camera_ids": ["left_front"], "max_confidence": 0.8,
+            "truth_id": "unavailable_to_planner",
+        }],
+    }
+    bev = bev_review_context(sample, 0.5)
+    request = MissionReviewRequest(
+        "完成接驳", "review-1", np.zeros((8, 8, 3), dtype=np.uint8),
+        8.0, ("continue", "wait", "abort"), {
+            "events": [{"event": "route_leg_finished", "leg_index": 0}],
+            "state": {"state": "EXECUTING"},
+            "front_safety": {"status": "clear", "reason": "front_rule_requests_no_brake"},
+            "bev": bev,
+        },
+    )
+    planner = FakeQwen()
+    assert planner.review(request) == '{"decision":"wait"}'
+    message = planner.messages[1]["content"]
+    assert message[0]["type"] == "image"
+    context = json.loads(message[1]["text"])
+    assert context["events"] == [{"event": "route_leg_finished", "leg_index": 0}]
+    assert context["front_safety"]["status"] == "clear"
+    assert "选 continue 进入下一站" in planner.messages[0]["content"][0]["text"]
+    assert context["bev"]["objects"][0]["source_camera_ids"] == ["left_front"]
+    assert "truth_id" not in context["bev"]["objects"][0]
+    assert bev_review_context(sample, 0.1) == {
+        "status": "unavailable", "sensor_frame": 156, "observation_age_s": 0.15,
+    }
+    assert "objects" not in bev_review_context({**sample, "errors": {"rear": "dropped"}}, 0.5)
 
 
 def test_json_planner_reads_file_and_reports_provenance(tmp_path: Path) -> None:
@@ -87,7 +134,7 @@ def test_qwen_plan_uses_fake_generation_and_records_identity() -> None:
     assert output.model_revision == "rev-1"
     assert output.prompt_version == PROMPT_VERSION
     assert output.planner_type == "qwen"
-    assert output.decode_config == {"do_sample": False, "max_new_tokens": 128}
+    assert output.decode_config == {"do_sample": False, "max_new_tokens": 512}
 
 
 def test_qwen_plan_records_actual_commit_and_runtime_versions() -> None:
@@ -132,6 +179,7 @@ def test_qwen_prompt_only_offers_injected_route_and_station_ids() -> None:
     assert "campus_loop" in prompt
     assert "gate, library" in prompt
     assert "不输出坐标" in prompt
+    assert "不要额外添加 follow_route" in prompt
 
 
 def _history_request():

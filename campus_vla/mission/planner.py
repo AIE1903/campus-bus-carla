@@ -17,6 +17,15 @@ class PlannerUnavailable(RuntimeError):
     """规划器依赖/模型不可用；调用方必须失败停车，不能静默换规划器。"""
 
 
+class PlannerWorkerError(RuntimeError):
+    """The model process exited before returning a response."""
+
+    def __init__(self, operation: str, exit_code: Optional[int]) -> None:
+        self.exit_code = exit_code
+        code = "unknown" if exit_code is None else f"{exit_code} (0x{exit_code & 0xffffffff:08X})"
+        super().__init__(f"Qwen worker exited during {operation}, code={code}")
+
+
 @runtime_checkable
 class MissionPlanner(Protocol):
     """任务规划器契约：低频、只产原始计划文本和 provenance。"""

@@ -52,6 +52,7 @@ class MissionFeedback:
     observation_timestamp: float
     obstacle_action: Action
     ego_state: Optional[Any] = None
+    review_hold: bool = False
 
 
 @dataclass(frozen=True)
@@ -128,6 +129,7 @@ class MissionExecutor:
         stations: Optional[StationLibrary] = None,
         route_generator: Optional[RouteTrajectoryGenerator] = None,
         route_follower: Optional[PurePursuitFollower] = None,
+        route_control_latency_s: float = 0.0,
     ) -> None:
         if not mission_id or not isinstance(mission_id, str):
             raise ValueError("mission_id 必须是非空字符串")
@@ -140,6 +142,8 @@ class MissionExecutor:
             or obstacle_clear_hold_s <= 0.0
         ):
             raise ValueError("障碍解除保持时间必须为正数")
+        if not math.isfinite(float(route_control_latency_s)) or route_control_latency_s < 0.0:
+            raise ValueError("路线控制延迟必须是非负有限数")
 
         self.mission_id = mission_id
         self.rule = rule or MissionRule()
@@ -151,6 +155,7 @@ class MissionExecutor:
         self.stations = stations
         self.route_generator = route_generator or RouteTrajectoryGenerator()
         self.route_follower = route_follower or PurePursuitFollower()
+        self.route_control_latency_s = float(route_control_latency_s)
 
         # RLock：update() 在持有状态锁时也会发出少量状态事件；回调只写记录，
         # 不会反向调用执行器，但用可重入锁避免以后加回调时死锁。
@@ -300,6 +305,7 @@ class MissionExecutor:
                         specs,
                         generator=self.route_generator,
                         follower=self.route_follower,
+                        control_latency_s=self.route_control_latency_s,
                     )
                     sequence.start(ego_state)
                 except (RouteSkillError, KeyError, ValueError) as exc:
@@ -560,6 +566,17 @@ class MissionExecutor:
                 ))
 
             if self._state == MissionState.EXECUTING:
+                dwelling = (
+                    self.route_active
+                    and self._route_status is not None
+                    and self._route_status.state == "dwelling"
+                )
+                if feedback.review_hold and not self._last_obstacle_blocks and not dwelling:
+                    # 冻结下一段技能的进度；进站停留期间不冻结，否则复查窗口内
+                    # 逐帧 route_state 会停在 arriving，把实到 dwell 记短
+                    # （2026-12-07 实测 sports-field 记成 4.5 s）。
+                    self._emit_all(events)
+                    return action
                 if self.route_active:
                     if self._last_obstacle_blocks:
                         previous = self._state
@@ -748,6 +765,7 @@ class MissionExecutor:
             "stations": self.stations.describe() if self.stations is not None else None,
             "route_generator": self.route_generator.describe(),
             "route_follower": self.route_follower.describe(),
+            "route_control_latency_s": self.route_control_latency_s,
         }
 
 

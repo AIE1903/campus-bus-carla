@@ -306,7 +306,31 @@ def test_block_once_fault_is_explicit_bounded_and_resettable(monkeypatch) -> Non
     assert sleeps == [0.2, 0.2]
 
 
+from scripts import run_validation_matrix
 from scripts.run_validation_matrix import build_cases, temporal_pairs, validate_summary
+
+
+def test_validation_matrix_checkpoints_before_first_case(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setattr(run_validation_matrix, "RUNS_DIR", tmp_path)
+    monkeypatch.setattr(run_validation_matrix, "git_state", lambda: {})
+    monkeypatch.setattr(sys, "argv", ["matrix", "--suite", "agent", "--batch-id", "interrupted"])
+    manifest_path = tmp_path / "batches" / "interrupted" / "manifest.json"
+
+    def interrupt(*args, **kwargs):
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        assert manifest["status"] == "running"
+        assert manifest["active_case"] == "m01_json_100"
+        assert len(manifest["planned_cases"]) == 2
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(run_validation_matrix.subprocess, "run", interrupt)
+    assert run_validation_matrix.main() == 130
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["status"] == "interrupted"
+    assert manifest["cases"] == []
+    assert manifest["all_ok"] is None
 
 
 def test_validation_matrix_builds_paired_runs_and_checks_watchdog_evidence():
@@ -362,6 +386,7 @@ def test_validation_matrix_covers_all_mission_cases_and_rejects_false_success():
         fault_block_s=0.3,
         model="fake-qwen",
         model_revision=None,
+        max_plan_s=240.0,
         scenario="mission_undergarden",
         mission_file=None,
         routes=None,
@@ -382,7 +407,13 @@ def test_validation_matrix_covers_all_mission_cases_and_rejects_false_success():
         "m08_pedestrian_crossing",
     ]
     assert by_id["m04_qwen_clear"]["pair_id"] == by_id["m04_qwen_blocked"]["pair_id"]
-    assert "--max-plan-s" in by_id["m05_qwen_plan_timeout"]["args"]
+    for case_id in ("m02_qwen_100", "m04_qwen_clear", "m04_qwen_blocked"):
+        command = by_id[case_id]["args"]
+        assert command.count("--max-plan-s") == 1
+        assert command[command.index("--max-plan-s") + 1] == "240.0"
+    command = by_id["m05_qwen_plan_timeout"]["args"]
+    assert command.count("--max-plan-s") == 1
+    assert command[command.index("--max-plan-s") + 1] == "0.001"
     assert "mission_succeeded" not in by_id["m08_pedestrian_crossing"]["expect"]
 
     clear = by_id["m04_qwen_clear"]

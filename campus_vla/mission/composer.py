@@ -76,6 +76,7 @@ def compose_actions(
     diagnostics = {
         "mission_action_intent": mission_action.intent,
         "obstacle_action_intent": obstacle_action.intent,
+        "obstacle_action_brake": float(obstacle_action.brake),
         "composition": ";".join(reasons),
         "composed_throttle": round(float(composed.throttle), 4),
         "composed_brake": round(float(composed.brake), 4),

@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from ..vla.base import Action, Observation
 from .composer import compose_actions
@@ -26,10 +26,12 @@ class MissionAdapter:
         executor: MissionExecutor,
         obstacle_adapter: Any,
         rule: Optional[MissionRule] = None,
+        review_hold: Optional[Callable[[], bool]] = None,
     ) -> None:
         self.executor = executor
         self.obstacle = obstacle_adapter
         self.rule = rule or executor.rule
+        self.review_hold = review_hold
 
     @property
     def latency_hint_s(self) -> float:
@@ -76,6 +78,7 @@ class MissionAdapter:
             observation_timestamp=float(obs.timestamp),
             obstacle_action=obstacle_action,
             ego_state=obs.extra.get("ego_state"),
+            review_hold=self.review_hold is not None and self.review_hold(),
         )
         mission_action = self.executor.update(feedback)
         composed, diagnostics = compose_actions(

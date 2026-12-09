@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "skills": [
+    {
+      "name": "stop_at_station",
+      "station_id": "sports-field",
+      "dwell_s": 5.0,
+      "stop_radius_m": 5.0
+    },
+    {
+      "name": "stop_at_station",
+      "station_id": "road-12-mid",
+      "dwell_s": 5.0,
+      "stop_radius_m": 5.0
+    },
+    {
+      "name": "stop_at_station",
+      "station_id": "basketball-courts",
+      "dwell_s": 5.0,
+      "stop_radius_m": 5.0
+    },
+    {
+      "name": "stop_at_station",
+      "station_id": "main-straight",
+      "dwell_s": 5.0,
+      "stop_radius_m": 5.0
+    }
+  ]
+}
