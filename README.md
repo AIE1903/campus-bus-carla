@@ -8,6 +8,7 @@
 
 | 能力 | 状态 | 入口 |
 |---|---|---|
+| 校园前视 YOLO 与行人入道预测 | 原生 1080p 检测、下一秒横向轨迹、离线预警回放 | [三帧示例、运行与验收](examples/campus_yolo/README.md) |
 | 下园地图 + 穿梭车闭环 | 可用 | `scripts/run_undergarden_shuttle.py` |
 | 六路相机挂载（唯一入口） | 可用 | `campus_vla/sim/mount.py`、`scripts/mount_cameras.py` |
 | 六路相机规格（`bus-proposed-v2`） | 提案值，未标定 | `campus_vla/sim/camera_specs.py` |
