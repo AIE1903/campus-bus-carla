@@ -1,4 +1,4 @@
-﻿"""任务层的路线／车站技能运行时：``follow_route`` 与 ``stop_at_station`` 的状态机。
+"""任务层的路线／车站技能运行时：``follow_route`` 与 ``stop_at_station`` 的状态机。
 
 为什么单独一层
 --------------
@@ -48,6 +48,7 @@ from campus_vla.traj import (
     stop_at_station,
 )
 from campus_vla.vla.base import Action
+from .approach import ApproachRecorder
 
 #: 进入「已停稳」的速度阈值；与 ``traj.should_stop`` 的默认值保持一致。
 DEFAULT_ARRIVE_SPEED_EPS_MPS = DEFAULT_STOP_SPEED_EPS_MPS
@@ -197,6 +198,10 @@ class RouteSkillController:
         self._arrived_at_s: Optional[float] = None
         self._trajectory: Optional[EgoTrajectory] = None
         self._start_s_m: Optional[float] = None
+        # 只读进站诊断：每帧被动采样，不参与动作决策。
+        self._approach = ApproachRecorder()
+        self._last_speed_mps = 0.0
+        self._last_now_s = 0.0
 
     # ---- 构造 -------------------------------------------------------
     @property
@@ -237,6 +242,11 @@ class RouteSkillController:
         self._trajectory = plan.trajectory
         self._state = "driving"
         self._arrived_at_s = None
+        self._approach.reset(
+            target=self.spec.target_label(),
+            stop_radius_m=self._arrival_threshold(),
+            control_latency_s=self.control_latency_s,
+        )
         return self._trajectory
 
     # ---- 每帧 -------------------------------------------------------
@@ -260,6 +270,8 @@ class RouteSkillController:
         goal = trajectory.at(trajectory.length_m)
         goal_distance = math.hypot(float(goal.x) - x, float(goal.y) - y)
         speed = float(speed_mps)
+        self._last_speed_mps = speed
+        self._last_now_s = float(now_s)
 
         if self._state == "done":
             return self._tag(self._stop(), s_local, remaining, goal_distance), self._status(s_local, remaining, 0.0)
@@ -338,7 +350,22 @@ class RouteSkillController:
                 self.spec.station.station_id if self.spec.station is not None else None
             ),
         })
+        self._approach.sample(
+            now_s=self._last_now_s,
+            speed_mps=self._last_speed_mps,
+            remaining_m=remaining_m,
+            goal_distance_m=goal_distance_m,
+            brake=float(getattr(action, "brake", 0.0) or 0.0),
+        )
         return action
+
+    def approach_summary(self) -> Optional[Dict[str, Any]]:
+        """当前（或刚结束的）这一段的只读进站诊断。"""
+        return self._approach.summary()
+
+    def mark_approach_finished(self) -> None:
+        """该段结束时的收尾采样，把停稳那一帧记进诊断。"""
+        self._approach.finish(now_s=self._last_now_s, speed_mps=self._last_speed_mps)
 
     @staticmethod
     def _stop() -> Action:
@@ -388,6 +415,7 @@ class RouteSkillSequence:
         self._index = 0
         self._started = False
         self._history: List[Dict[str, Any]] = []
+        self._approach_history: List[Dict[str, Any]] = []
 
     @property
     def current_index(self) -> int:
@@ -424,7 +452,13 @@ class RouteSkillSequence:
         action, status = self._controller.step(ego, speed_mps=speed_mps, now_s=now_s)
         leg_index = self._index
         if status.finished:
-            self._history.append({**status.to_dict(), "leg_index": leg_index})
+            self._controller.mark_approach_finished()
+            record = {**status.to_dict(), "leg_index": leg_index}
+            approach = self._controller.approach_summary()
+            if approach is not None:
+                record["approach"] = approach
+                self._approach_history.append(approach)
+            self._history.append(record)
             self._index += 1
             self._started = False
             if not self.finished:
@@ -448,3 +482,13 @@ class RouteSkillSequence:
 
     def history(self) -> List[Dict[str, Any]]:
         return list(self._history)
+
+    def approach_diagnostics(self) -> Dict[str, Any]:
+        """只读进站诊断：已完成各段 ＋ 当前段（如果还没结束）。"""
+        active = None
+        if not self.finished:
+            active = self._controller.approach_summary()
+        return {
+            "legs": [dict(item) for item in self._approach_history],
+            "active": dict(active) if active is not None else None,
+        }

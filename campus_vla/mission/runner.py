@@ -748,6 +748,7 @@ def run_mission_session(
         "route_leg_index": snapshot.route_leg_index,
         "route_dwell_left_s": snapshot.route_dwell_left_s,
         "route_history": executor.route_history,
+        "route_approach": executor.route_approach,
         "goal_reached_at": snapshot.goal_reached_at,
         "standstill_started_at": snapshot.standstill_started_at,
         "succeeded_at": snapshot.succeeded_at,

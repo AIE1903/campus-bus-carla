@@ -216,6 +216,13 @@ class MissionExecutor:
         return self._route_sequence.history()
 
     @property
+    def route_approach(self) -> Optional[Dict[str, Any]]:
+        """只读进站诊断（已完成各段 ＋ 当前段），用于事后判断制动余量。"""
+        if self._route_sequence is None:
+            return None
+        return self._route_sequence.approach_diagnostics()
+
+    @property
     def is_terminal(self) -> bool:
         with self._lock:
             return self._state in TERMINAL_STATES
@@ -613,12 +620,18 @@ class MissionExecutor:
                         self._state = MissionState.FAILED
                         self._failure_reason = "route_skill_error"
                         self._stop_reason = "route_skill_error"
+                        approach = None
+                        try:
+                            approach = self._route_sequence.approach_diagnostics().get("active")
+                        except Exception:  # 诊断永远不能影响失败路径本身
+                            approach = None
                         events.append(self._event(
                             "state_transition", feedback.timestamp,
                             from_state=MissionState.EXECUTING.value,
                             to_state=self._state.value,
                             reason="route_skill_error",
                             error=f"{type(exc).__name__}: {exc}",
+                            approach=approach,
                         ))
                         self._emit_all(events)
                         return _stop_action()

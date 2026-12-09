@@ -192,6 +192,31 @@ target_speed_mps / skill_route_id / skill_station_id / steer_authority
 `external_pause`、`external_abort`、`plan_rejected`、规划/运行超时。`protection_stop`
 由现有 `action_source=watchdog/stale_observation/adapter_error` 单独计数，任务状态不伪造。
 
+### 路线进站只读诊断
+
+`summary.json` 的 `mission` 块新增 `route_approach`，`missions.jsonl` 的每条
+`route_leg_finished` 也带该段的 `approach`；`route_skill_error` 的 `state_transition`
+额外带出事那一段的 `approach`。字段全部是被动采样，**不参与动作决策**：
+
+```text
+target / stop_radius_m / control_latency_s / samples / finished /
+approach_start_s / approach_end_s / first_goal_distance_m / min_goal_distance_m /
+speed_at_mark_mps / required_decel_at_mark_mps2 /
+max_decel_mps2 / p90_decel_mps2 / mean_decel_mps2 /
+brake_onset_speed_mps / brake_latency_s /
+stop_speed_mps / stop_goal_distance_m / stop_remaining_m / stop_short_m
+```
+
+- `speed_at_mark_mps`：车到目标点欧氏距离**第一次**跨过 40/30/20/15/12/10/8/6/5/4/3/2/1 m 时的速度；
+- `required_decel_at_mark_mps2`：按 `v² / (2·(d − 半径))` 反算「在这个标记处要停进半径所需减速度」，
+  可直接和生成器的 `max_decel_mps2`、任务规则的 `decel_mps2` 对照；
+- `brake_latency_s`：`brake ≥ 0.5` 起，到速度下降超过 0.5 m/s 的时间，用来核对
+  `route_control_latency_s` 这个预算是否和实车相符；
+- `stop_short_m = stop_goal_distance_m − stop_radius_m`，为正表示**停稳时仍在半径外**。
+
+用途只有一个：判断「冲过站点」到底是进站速度太高／制动余量不足，还是投影口径问题。
+诊断字段不改变任何阈值或断言。
+
 记录/评估注意：
 
 - `run_eval.py` 的 `completed` 仍按场景 `route_length_m` 判断，**不能代表任务成功**；任务结果看
