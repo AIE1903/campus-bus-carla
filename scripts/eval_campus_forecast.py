@@ -66,15 +66,29 @@ def score_trip(trip, weights, mode):
     engine = CampusForecaster(displacement_weights=weights)
     entry = trip["entry_s"]
     alert_segments = alert_frames = 0
+    direction_total = direction_available = direction_correct = 0
     was_on_target = was_alerting = False
     onsets = []
     for frame in trip["frames"]:
         t = frame["time_s"]
         result = engine.update(t, detections_for(frame, entry, mode), frame["camera_to_world"], frame["ego"])
         warning = result["warning"]
-        target = trip["label"] == "person" and any(
-            tr["warning"] and box_iou(tr["box"], frame["reference_box"]) >= .30 for tr in result["tracks"]
-        )
+        matched = []
+        if trip["label"] == "person":
+            for tr in result["tracks"]:
+                overlap = box_iou(tr["box"], frame["reference_box"])
+                if overlap >= .30:
+                    matched.append((overlap, tr))
+        target = any(tr["warning"] for _, tr in matched)
+        displacement = frame["future_lateral_m"]
+        if displacement is not None:
+            direction_total += 1
+            candidates = [(overlap, tr) for overlap, tr in matched if tr["direction"] is not None]
+            if candidates:
+                direction_available += 1
+                predicted = max(candidates, key=lambda candidate: candidate[0])[1]["direction"]
+                actual = "left" if displacement < -.30 else "right" if displacement > .30 else "still"
+                direction_correct += predicted == actual
         if target and not was_on_target:
             onsets.append(t)
         alert_frames += warning
@@ -86,7 +100,9 @@ def score_trip(trip, weights, mode):
         if eligible:
             lead = round(entry - min(eligible), 4)
     return {"kind": trip["kind"], "label": trip["label"], "entry": entry, "lead": lead,
-            "n": len(trip["frames"]), "alert_frames": alert_frames, "alert_segments": alert_segments}
+            "n": len(trip["frames"]), "alert_frames": alert_frames, "alert_segments": alert_segments,
+            "direction_total": direction_total, "direction_available": direction_available,
+            "direction_correct": direction_correct}
 
 
 def summarize(rows):
@@ -101,6 +117,9 @@ def summarize(rows):
         "standing_alerts": sum(r["alert_segments"] for r in standing),
         "lead_car_frames": sum(r["n"] for r in cars), "lead_car_alerts": sum(r["alert_segments"] for r in cars),
         "lead_car_alert_frames": sum(r["alert_frames"] for r in cars),
+        "direction_total": sum(r["direction_total"] for r in rows),
+        "direction_available": sum(r["direction_available"] for r in rows),
+        "direction_correct": sum(r["direction_correct"] for r in rows),
     }
 
 

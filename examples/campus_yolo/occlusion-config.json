@@ -1,0 +1,16 @@
+{
+  "commit": "db0c71aa98f79dbcf95c6950f25a4c5412d7634c",
+  "forecaster_sha256": "b1b18d94b295679f76b384c80449a2c53c2eef69b66dc1b62b7bb527012a0f29",
+  "detector_sha256": "88e7356165f539d19e081d5d6510e3a92700ea6d1506321f301239cf5a943ed1",
+  "weights_sha256": "0ebbc80d4a7680d14987a577cd21342b65ecfd94632bd9a8da63ae6417644ee1",
+  "native": [
+    1920,
+    1080
+  ],
+  "input_long_edge": 1920,
+  "fov": 110,
+  "match_iou": 0.3,
+  "timing_warmup": 5,
+  "device": "NVIDIA GeForce RTX 5070",
+  "torch": "2.7.1+cu128"
+}
