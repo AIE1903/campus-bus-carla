@@ -2,6 +2,10 @@
 runs/
 data/
 
+# 校园验收：源码冻结快照与证据 ZIP（体积大、含运行产物，不进库）
+frozen/
+evidence/
+
 # Python
 __pycache__/
 *.pyc

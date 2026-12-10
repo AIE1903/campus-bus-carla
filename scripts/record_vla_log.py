@@ -1,253 +1,302 @@
-#!/usr/bin/env python3
-"""录制一包 VLA 输入数据：六路同帧图像 + 自车位姿 + 同步状态。
+"""录制六路严格同帧图像、同帧位姿与同步状态的 VLA 输入包。"""
 
-格式见 `docs/vla-replay.md` §4：
-
-    runs/<run_id>/
-      manifest.json         环境与口径（相机规格、录制帧率、地图、git）
-      frames.jsonl          每个 tick 一行；不完整的 tick 也写，只带 sync 原因
-      images/<frame_id>/    六路 *.jpg
-
-要点（都是文档里定死的）：
-  * **只用能凑齐六路的帧**（`CarlaEnv.assemblable_frames()`）；
-    凑不齐的帧不落图，但要在 frames.jsonl 里留下 `excluded` 原因，便于统计
-  * 录制帧率用**仿真时间**抽稀（`--record-hz`），不用墙钟
-  * 图像写盘走后台线程，队列满就**计数丢弃**，不阻塞仿真；丢了多少必须报出来
-
-用法：
-    python scripts/record_vla_log.py --scenario straight_static --duration 60 \\
-        --record-hz 10 --run-id campus_01
-
-注意：本脚本需要 CARLA。没有 CARLA 的环境只能做 import 与参数检查。
-"""
 from __future__ import annotations
 
 import argparse
 import json
-import os
+import math
 import sys
-import threading
+import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from campus_vla.recorder import (  # noqa: E402
+    _AsyncImageWriter,
+    json_safe,
+    unique_run_dir,
+)
+
+
+def _camera_record(spec: Any) -> Dict[str, Any]:
+    return {
+        **spec.as_dict(),
+        "x_m": spec.x_m,
+        "y_m": spec.y_m,
+        "z_m": spec.z_m,
+        "roll_deg": spec.roll_deg,
+        "pitch_deg": spec.pitch_deg,
+        "yaw_deg": spec.yaw_deg,
+    }
+
+
+def _pose_record(pose: Any) -> Optional[Dict[str, Any]]:
+    if pose is None:
+        return None
+    return {
+        **pose.as_dict(),
+        "x": float(pose.x_m),
+        "y": float(pose.y_m),
+        "z": float(pose.z_m),
+        "roll": float(pose.roll_deg),
+        "pitch": float(pose.pitch_deg),
+        "yaw": float(pose.yaw_deg),
+    }
 
 
 class VlaLogWriter:
-    """把"能凑齐六路"的帧写成录制包。写盘在后台线程，队列满计数丢弃。"""
+    """按仿真时间抽稀；图像写盘默认背压，不能把丢帧包伪装成完整输入。"""
 
-    def __init__(self, out_dir: Path, run_id: str, camera_specs: Any,
-                 record_hz: float = 10.0, queue_size: int = 32) -> None:
-        self.dir = Path(out_dir) / run_id
+    def __init__(
+        self,
+        out_dir: Path,
+        run_id: str,
+        camera_specs: Any,
+        record_hz: float = 10.0,
+        queue_size: int = 32,
+        assemble_delay: int = 0,
+    ) -> None:
+        if not math.isfinite(float(record_hz)) or record_hz <= 0.0:
+            raise ValueError("record_hz 必须为正有限数")
+        self.dir = unique_run_dir(Path(out_dir), run_id)
+        self.run_id = self.dir.name
         self.images_dir = self.dir / "images"
         self.images_dir.mkdir(parents=True, exist_ok=True)
         self._frames_fp = open(self.dir / "frames.jsonl", "w", encoding="utf-8")
         self._record_dt = 1.0 / float(record_hz)
         self._next_ts = 0.0
-        self._last_written_frame = -1
-        self._lock = threading.Lock()
-        self._queue: List[Any] = []
-        self._queue_size = int(queue_size)
-        self.dropped_images = 0
+        self._last_recorded_frame = -1
+        self._closed = False
+        self._stats: Optional[Dict[str, Any]] = None
         self.written_frames = 0
         self.incomplete_ticks = 0
+        self.missing_poses = 0
+        self.skipped_out_of_schedule = 0
+        #: 组装六路同帧时故意落后最新帧几拍，等迟到的相机补齐（见 record()）。
+        self._assemble_delay = max(0, int(assemble_delay))
+        import cv2
 
-        self._specs = list(camera_specs)
+        self._jpeg_params = [int(cv2.IMWRITE_JPEG_QUALITY), 95]
+        self._image_writer = _AsyncImageWriter(max_pending=queue_size)
+        self._specs = tuple(camera_specs)
         self.manifest: Dict[str, Any] = {
             "schema_version": 1,
-            "run_id": run_id,
+            "run_id": self.run_id,
+            "requested_run_id": run_id,
             "record_hz": float(record_hz),
-            "cameras": [
-                {"camera_id": s.camera_id, "width": s.width, "height": s.height,
-                 "fov_deg": s.fov_deg, "x_m": s.x_m, "y_m": s.y_m, "z_m": s.z_m,
-                 "yaw_deg": s.yaw_deg, "pitch_deg": s.pitch_deg,
-                 "config_version": s.config_version}
-                for s in self._specs
-            ],
+            "image_write_policy": "bounded_queue_backpressure",
+            "cameras": [_camera_record(spec) for spec in self._specs],
         }
 
-        self._thread = threading.Thread(target=self._worker, daemon=True)
-        self._thread.start()
-
-    # ------------------------------------------------------------------ 写盘
-    def _worker(self) -> None:
-        while True:
-            item = None
-            with self._lock:
-                if self._queue:
-                    item = self._queue.pop(0)
-                elif getattr(self, "_closed", False):
-                    return
-            if item is None:
-                with self._lock:
-                    pass
-                threading.Event().wait(0.01)
-                continue
-            path, image = item
-            try:
-                self._write_image(path, image)
-            except Exception:  # 单张图失败不该终止整包录制
-                with self._lock:
-                    self.dropped_images += 1
-
-    @staticmethod
-    def _write_image(path: Path, image: Any) -> None:
-        import cv2  # 与 recorder.py 一致，用 cv2 写 jpg
-
-        arr = image[:, :, ::-1] if image.shape[-1] == 3 else image  # RGB → BGR
-        ok = cv2.imwrite(str(path), arr)
-        if not ok:
-            raise IOError("写图失败：%s" % path)
-
-    def _submit(self, path: Path, image: Any) -> None:
-        with self._lock:
-            if len(self._queue) >= self._queue_size:
-                self.dropped_images += 1
-                return
-            self._queue.append((path, image))
-
-    # ------------------------------------------------------------------ 接口
     def due(self, sim_ts: float) -> bool:
-        """按仿真时间判断这个 tick 是否该录（抽稀到 record_hz）。"""
         if sim_ts + 1e-9 < self._next_ts:
             return False
-        # 对齐到录制网格，避免浮点漂移
-        self._next_ts = sim_ts + self._record_dt
+        self._next_ts = float(sim_ts) + self._record_dt
         return True
 
-    def record(self, env: Any, sim_ts: float, ego_pose: Any) -> int:
-        """把这个 tick 里"新出现且能凑齐六路"的帧落盘，返回写入帧数。"""
-        written = 0
-        for fid in env.assemblable_frames():
-            if fid <= self._last_written_frame:
+    def record(self, env: Any) -> int:
+        recorded = 0
+        available = getattr(env, "available_frames", None) or env.assemblable_frames
+        ids = list(available())
+        if self._assemble_delay:
+            # 与只读 BEV 的 frame_delay 同口径：六路图像是异步到达的，最新几拍的
+            # 同帧一定还没凑齐。不减这个余量时，抽到的每一拍都只有 2–4 路到齐，
+            # 记录全是 incomplete、没有一张图落盘（12-07 实测 20/20 incomplete）。
+            ids = ids[: -self._assemble_delay] if len(ids) > self._assemble_delay else []
+        for frame_id in ids:
+            if frame_id <= self._last_recorded_frame:
                 continue
-            res = env.multi_camera_frame_at(fid, sim_ts)
-            if not res.complete:
+            sync = env.multi_camera_frame_at(frame_id)
+            self._last_recorded_frame = frame_id
+            if not self.due(sync.target_timestamp):
+                self.skipped_out_of_schedule += 1
+                continue
+            try:
+                pose = env.ego_pose_at(frame_id)
+            except RuntimeError:
+                if sync.complete:
+                    # 帧还在相机历史里，但同帧自车位姿已经滑出缓存窗口。
+                    # 不能拿当前 tick 位姿冒充（那会破坏「严格同帧」证据），
+                    # 跳过这一帧并计数，而不是让整场录制第一帧就崩。
+                    self.missing_poses += 1
+                    continue
+                pose = None
+            if not sync.complete:
                 self.incomplete_ticks += 1
                 self._write_record({
-                    "frame_id": int(fid), "sim_ts": round(float(sim_ts), 4),
-                    "sync": {"status": "incomplete",
-                             "excluded": dict(res.excluded),
-                             "max_time_delta_s": res.max_time_delta_s},
+                    "frame_id": int(frame_id),
+                    "sim_ts": sync.target_timestamp,
+                    "ego": _pose_record(pose),
+                    "sync": sync.as_dict(),
                     "images": None,
                 })
                 continue
 
-            sub = self.images_dir / ("%06d" % fid)
-            sub.mkdir(exist_ok=True)
+            image_dir = self.images_dir / f"{frame_id:06d}"
+            image_dir.mkdir(exist_ok=True)
             images = {}
-            for f in res.frames:
-                name = "%s.jpg" % f.camera_id
-                self._submit(sub / name, f.image)
-                images[f.camera_id] = "images/%06d/%s" % (fid, name)
+            for frame in sync.frames:
+                name = f"{frame.camera_id}.jpg"
+                import numpy as np
 
+                image = np.ascontiguousarray(frame.image[:, :, ::-1])
+                queued = self._image_writer.submit(
+                    image_dir / name, image, self._jpeg_params
+                )
+                if not queued:
+                    raise RuntimeError("背压写图在未设置超时时返回了丢弃")
+                images[frame.camera_id] = f"images/{frame_id:06d}/{name}"
             self._write_record({
-                "frame_id": int(fid),
-                "sim_ts": round(float(sim_ts), 4),
-                "ego": {"x": float(ego_pose.x_m), "y": float(ego_pose.y_m),
-                        "z": float(ego_pose.z_m), "yaw": float(ego_pose.yaw_deg),
-                        "roll": float(ego_pose.roll_deg), "pitch": float(ego_pose.pitch_deg)},
-                "sync": {"status": "complete", "excluded": {},
-                         "max_time_delta_s": res.max_time_delta_s},
+                "frame_id": int(frame_id),
+                "sim_ts": sync.target_timestamp,
+                "ego": _pose_record(pose),
+                "sync": sync.as_dict(),
                 "images": images,
             })
-            self._last_written_frame = fid
-            written += 1
-        self.written_frames += written
-        return written
+            self.written_frames += 1
+            recorded += 1
+        return recorded
 
-    def _write_record(self, rec: Dict[str, Any]) -> None:
-        self._frames_fp.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    def _write_record(self, record: Dict[str, Any]) -> None:
+        self._frames_fp.write(
+            json.dumps(json_safe(record), ensure_ascii=False, allow_nan=False) + "\n"
+        )
         self._frames_fp.flush()
 
     def close(self, extra_manifest: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        with self._lock:
-            self._closed = True
-        self._thread.join(timeout=60.0)
+        if self._closed:
+            return dict(self._stats or {})
+        self._closed = True
+        image_stats = self._image_writer.close()
+        self._frames_fp.flush()
         self._frames_fp.close()
-        manifest = dict(self.manifest)
-        manifest.update(extra_manifest or {})
-        manifest["stats"] = {
+        scheduled_frames = self.written_frames + self.incomplete_ticks
+        stats = {
             "written_frames": self.written_frames,
             "incomplete_ticks": self.incomplete_ticks,
-            "dropped_images": self.dropped_images,
+            "scheduled_frames": scheduled_frames,
+            "complete_frame_ratio": (
+                self.written_frames / scheduled_frames if scheduled_frames else None
+            ),
+            "skipped_out_of_schedule": self.skipped_out_of_schedule,
+            "missing_poses": self.missing_poses,
+            "submitted_images": image_stats["submitted"],
+            "written_images": image_stats["written"],
+            "dropped_images": image_stats["dropped"],
+            "backpressure_waits": image_stats["backpressure_waits"],
+            "backpressure_wait_s": image_stats["backpressure_wait_s"],
+            "image_errors": image_stats["errors"],
         }
-        with open(self.dir / "manifest.json", "w", encoding="utf-8") as f:
-            json.dump(manifest, f, ensure_ascii=False, indent=2)
-        return manifest["stats"]
+        manifest = {
+            **self.manifest,
+            **(extra_manifest or {}),
+            "stats": stats,
+        }
+        (self.dir / "manifest.json").write_text(
+            json.dumps(json_safe(manifest), ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        self._stats = stats
+        return dict(stats)
 
-    def __enter__(self):
+    def __enter__(self) -> "VlaLogWriter":
         return self
 
-    def __exit__(self, *exc):
+    def __exit__(self, *exc: Any) -> None:
         self.close()
-        return False
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="录制 VLA 输入数据（六路同帧 + 位姿）")
-    ap.add_argument("--scenario", default="straight_static")
-    ap.add_argument("--adapter", default="yolo_rule", help="用哪个策略开车（默认规则基线）")
-    ap.add_argument("--duration", type=float, default=60.0)
-    ap.add_argument("--record-hz", type=float, default=10.0)
-    ap.add_argument("--run-id", default=None)
-    ap.add_argument("--out", default="runs")
-    ap.add_argument("--town", default=None)
-    ap.add_argument("--no-render", action="store_true")
-    args = ap.parse_args()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--scenario", default="straight_static")
+    parser.add_argument("--adapter", default="yolo_rule")
+    parser.add_argument("--duration", type=float, default=60.0)
+    parser.add_argument("--record-hz", type=float, default=10.0)
+    parser.add_argument("--run-id", default=None)
+    parser.add_argument("--out", default="runs")
+    parser.add_argument("--town", default=None)
+    parser.add_argument("--no-render", action="store_true")
+    args = parser.parse_args()
+    if not math.isfinite(args.duration) or args.duration <= 0.0:
+        parser.error("--duration 必须为正有限数")
+    if not math.isfinite(args.record_hz) or args.record_hz <= 0.0:
+        parser.error("--record-hz 必须为正有限数")
 
-    try:
-        from campus_vla.sim.world import CarlaEnv
-        from campus_vla.agent.loop import AgentLoop
-        from campus_vla.sim.scenario import build as build_scenario
-        from campus_vla.sim.camera_specs import bus_camera_specs
-        from campus_vla.vla import build as build_adapter
-        from campus_vla import scenarios
-    except Exception as exc:
-        print("导入失败（可能没装 CARLA）：%r" % (exc,))
-        return 2
-
-    import time
+    from campus_vla import scenarios
+    from campus_vla.agent.loop import AgentLoop
+    from campus_vla.bev.rig import validate_rig
+    from campus_vla.run_info import git_state
+    from campus_vla.sim.camera_specs import bus_camera_specs
+    from campus_vla.sim.scenario import build as build_scenario
+    from campus_vla.sim.world import CarlaEnv
+    from campus_vla.vla import build as build_adapter
 
     spec = scenarios.load(args.scenario)
     ego_cfg = spec.get("ego") or {}
     town = args.town or spec.get("town")
     run_id = args.run_id or time.strftime("vla_%Y%m%d_%H%M%S")
-
-    env = CarlaEnv(town=town, render=not args.no_render,
-                   ego_blueprint=ego_cfg.get("blueprint"), bev_rig=True)
+    specs = validate_rig(bus_camera_specs())
+    env = CarlaEnv(
+        town=town,
+        render=not args.no_render,
+        ego_blueprint=ego_cfg.get("blueprint"),
+        ego_spawn=ego_cfg.get("spawn_xodr"),
+        bev_rig=True,
+        bev_specs=specs,
+    )
     runtime = None
     writer = None
+    loop_stats = {}
     try:
         runtime = build_scenario(env, spec)
-        specs = bus_camera_specs()
-        writer = VlaLogWriter(Path(args.out), run_id, specs, record_hz=args.record_hz)
+        writer = VlaLogWriter(
+            Path(args.out), run_id, specs,
+            record_hz=args.record_hz,
+            # 六路异步到达：组装落后 3 拍，与 run_mission --bev-readonly 的
+            # frame_delay=3 一致（实测该延迟下 1798/1798 完整）。
+            assemble_delay=3,
+        )
 
         def on_tick(sim_ts: float) -> None:
             runtime.update(sim_ts)
-            # 抽稀：只有到点的 tick 才把"能凑齐六路"的新帧落盘
-            if writer.due(sim_ts):
-                writer.record(env, sim_ts, env.ego_pose())
+            writer.record(env)
 
         adapter = build_adapter(args.adapter)
-        loop = AgentLoop(env, adapter, max_inference_s=5.0,
-                         max_observation_age_s=1.0, on_tick=on_tick)
-        loop.run(args.duration, stop_when=lambda: runtime.completed)
+        loop = AgentLoop(
+            env,
+            adapter,
+            max_inference_s=5.0,
+            max_observation_age_s=1.0,
+            on_tick=on_tick,
+        )
+        loop_stats = loop.run(args.duration, stop_when=lambda: runtime.completed)
     finally:
         stats = writer.close({
             "scenario": args.scenario,
             "adapter": args.adapter,
             "town": town,
-            "map": env.world.get_map().name if getattr(env, "world", None) else None,
-        }) if writer else {}
+            "map": env.world.get_map().name,
+            "vehicle_dynamics_blueprint": str(env.ego.type_id),
+            "loop": loop_stats,
+            **git_state(),
+        }) if writer is not None else {}
+        if runtime is not None:
+            runtime.close()
         env.close()
 
     print(json.dumps(stats, ensure_ascii=False, indent=2))
-    if stats.get("dropped_images"):
-        print("警告：%d 张图因队列满丢弃，本包图像不完整" % stats["dropped_images"])
-    print("下一步：python tools/vla/replay_openloop.py --run %s/%s" % (args.out, run_id))
-    return 0
+    print(f"产物目录: {writer.dir}")
+    print(f"下一步: python tools/vla/replay_openloop.py --run {writer.dir}")
+    complete = (
+        stats.get("written_frames", 0) > 0
+        and stats.get("submitted_images") == stats.get("written_images")
+        and not stats.get("dropped_images")
+        and not stats.get("image_errors")
+    )
+    return 0 if complete else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

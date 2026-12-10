@@ -8,14 +8,16 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import time
 from typing import Any, Dict, List, Optional
 
 from ..config import MISSION_MAX_DISTANCE_M, MISSION_MIN_DISTANCE_M
 from .planner import PlannerUnavailable
+from .review import MissionReviewRequest
 from .schema import MissionRequest, PlannerOutput
 
-PROMPT_VERSION = "mission-prompt-v5"
+PROMPT_VERSION = "mission-prompt-v6"
 DEFAULT_MODEL_ID = "Qwen/Qwen2.5-VL-7B-Instruct"
 
 _REQUIRED_MODULES = ("torch", "transformers", "qwen_vl_utils", "PIL")
@@ -54,6 +56,8 @@ def _system_prompt(
         lines.append("可选 station_id：" + ", ".join(station_ids))
     if "follow_route" in allowed_skills or "stop_at_station" in allowed_skills:
         lines.append("路线任务可输出多个有序路线技能，但只能使用上面列出的 ID；站点任务完成后才执行下一段。")
+    if "stop_at_station" in allowed_skills:
+        lines.append("stop_at_station 已包含沿站点所属路线行驶；多站接驳只输出有序的 stop_at_station，不要额外添加 follow_route。")
     lines.extend([
         '输出 go_forward 时，skills 数组到这一项就结束，不得出现第二项。',
         '前进任务示例（用户：向前行驶50米，然后减速停下）：{"version": 1, "skills": [{"name": "go_forward", "distance_m": 50.0}]}',
@@ -77,7 +81,7 @@ class QwenMissionPlanner:
         *,
         model_revision: Optional[str] = None,
         device_map: Optional[str] = "auto",
-        max_new_tokens: int = 128,
+        max_new_tokens: int = 512,
         min_distance_m: float = MISSION_MIN_DISTANCE_M,
         max_distance_m: float = MISSION_MAX_DISTANCE_M,
     ) -> None:
@@ -268,7 +272,49 @@ class QwenMissionPlanner:
         return output
 
     def _generate(self, request: MissionRequest) -> str:
-        messages = self.build_messages(request)
+        return self._generate_messages(self.build_messages(request), self.max_new_tokens)
+
+    def build_review_messages(self, request: MissionReviewRequest) -> List[Dict[str, Any]]:
+        from PIL import Image
+        import numpy as np
+
+        frame = np.asarray(request.frame)
+        if frame.ndim != 3 or frame.shape[2] != 3:
+            raise ValueError("任务反馈需要当前 RGB 图像")
+        system = (
+            "你是校巴任务监督器。车辆正在保持制动。依据乘客任务、执行事件、当前状态、"
+            "前视图和可用 BEV 目标作一次任务级决定。"
+            "只有 acknowledge 可选时，确认任务终态并选择 acknowledge。"
+            "continue 只申请继续剩余的既定技能，低层安全层仍会检查。"
+            "front_safety 是最新有效的前视障碍适配器判定：clear 表示规则检查过目标（含前视画面里的）"
+            "后不要求制动，caution 表示请求减速，blocked 表示请求停车，unknown 表示当前没有可靠判定。"
+            "front_safety.note 与 object_* 字段给出规则对具体目标的结论：类别、距离、横向位置、"
+            "以及目标是否在本车道内。选 wait 时必须能指出一个与起步冲突的具体目标，"
+            "并说明它为什么与 front_safety 的结论不同。"
+            "正常停站交接时，front_safety 为 clear 且车身 30 m 内 BEV 没有具体冲突，选 continue 进入下一站；"
+            "图像里远处或不在本车道内的车辆、正常停稳、BEV 空列表，都不是单独等待的理由。"
+            "如有车道内占用、行人或车辆的动作可能与起步冲突、或当前阻挡未解除，"
+            "选 wait 等待新观测，任务无法完成时可选 abort。BEV 空列表不能单独证明净空。"
+            "acknowledge 只确认已暂停或任务终态，不解除人工暂停。"
+            "只能输出一个合法 JSON 对象，恰好包含 decision 字段。"
+            "可选值：" + ", ".join(request.allowed_decisions)
+        )
+        context = json.dumps(
+            {"instruction": request.instruction, **request.context}, ensure_ascii=False, allow_nan=False,
+        )
+        return [
+            {"role": "system", "content": [{"type": "text", "text": system}]},
+            {"role": "user", "content": [
+                {"type": "image", "image": Image.fromarray(frame.astype(np.uint8, copy=False))},
+                {"type": "text", "text": context},
+            ]},
+        ]
+
+    def review(self, request: MissionReviewRequest) -> str:
+        self._load()
+        return self._generate_messages(self.build_review_messages(request), min(self.max_new_tokens, 48))
+
+    def _generate_messages(self, messages: List[Dict[str, Any]], max_new_tokens: int) -> str:
         from qwen_vl_utils import process_vision_info
 
         text = self._processor.apply_chat_template(
@@ -285,7 +331,7 @@ class QwenMissionPlanner:
         inputs = inputs.to(self._model.device)
         generated = self._model.generate(
             **inputs,
-            max_new_tokens=self.max_new_tokens,
+            max_new_tokens=max_new_tokens,
             do_sample=False,
         )
         trimmed = [

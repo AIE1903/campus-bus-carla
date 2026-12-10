@@ -1,0 +1,31 @@
+# 校园占道反事实：同一初始位置、同一条导出路线，在路线上 40 m 处横一辆车。
+#
+# 目标位置用「路线 + 弧长」而不是 ego 正前方 40 m：校园路线是弯的，直道口径
+# 在弯道上可能把车摆到路肩或建筑里。route_s_m 相对导出路线的起点（即 Road 16
+# / lane 1 / s 317 附近），yaw_offset_deg=180 表示车头朝自车。
+#
+# 这个场景必须与 campus_route_open 成对跑：同一指令、同一 seed、同一车辆，
+# 只有画面里有没有占道车不同。模型计划是否随画面改变，才是反事实结论；
+# 安全层把车拦停不能冒充「模型看懂了」。
+name: campus_route_blocked
+description: Undergarden 校园路线上 40 m 处占道（按路线弧长摆放），用于 Qwen 视觉反事实
+route_length_m: 0
+ego:
+  blueprint: vehicle.aie1903.campusbus
+  initial_speed_mps: 0
+  spawn_xodr:
+    road_id: 16
+    lane_id: 1
+    s: 317
+    # 同 campus_route_open：2.30 m 才不嵌进路面（12-06 实跑记录 §8）。
+    height_m: 2.30
+targets:
+  - kind: vehicle
+    blueprint: vehicle.audi.tt
+    route_id: undergarden_adjusted_v1
+    route_s_m: 40
+    lateral_m: 0.0
+    yaw_offset_deg: 180
+    z_offset_m: 0.3
+expect:
+  collision: false

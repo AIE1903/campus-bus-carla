@@ -28,7 +28,7 @@ from typing import Any, Dict, Mapping, Optional
 
 from .generator import RouteTrajectoryGenerator
 from .routes import Route
-from .stations import DEFAULT_MAX_SNAP_M, Station
+from .stations import DEFAULT_MAX_SNAP_M, ROUTE_S_M_TOLERANCE_M, Station
 from .types import EgoTrajectory, TrajectoryPoint
 
 #: 判定「已停稳」的速度阈值（米/秒）。
@@ -108,11 +108,13 @@ def route_progress(
     """
     s_m, lateral = route.project(x, y)
     target = route.length_m if station_s_m is None else float(station_s_m)
-    if target > route.length_m + 1e-6:
+    if target > route.length_m + ROUTE_S_M_TOLERANCE_M:
         raise ValueError(
             "目标弧长 %.3f 超过路线 %r 的长度 %.3f"
             % (target, route.route_id, route.length_m)
         )
+    # 与 Station.resolved_s_m 同口径：毫米级导出误差夹到终点。
+    target = min(target, route.length_m)
     remaining = max(0.0, target - s_m)
     ratio = 0.0 if route.length_m <= 0.0 else max(0.0, min(1.0, s_m / route.length_m))
     return RouteProgress(

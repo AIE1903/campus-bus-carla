@@ -28,6 +28,14 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from .routes import Route, RouteLibrary
 
+#: 站点弧长与路线长度比较的容差（米）。
+#:
+#: 路线库导出的 ``length_m`` 是逐段累加后的浮点值（如 691.8118974824937），
+#: 而站点库把 ``s_m`` 按毫米精度落盘（如 691.812）。终点站因此会比路线长度
+#: 大不到 1 mm，用 1e-6 判等会把「正好停在终点」误判成越界。容差取 1 mm，
+#: 正好等于导出精度；超出这个量级仍然是真越界，必须继续报错。
+ROUTE_S_M_TOLERANCE_M = 1e-3
+
 #: 站点吸附到路线上的最大容忍距离（米）。超出说明 (x, y) 与路线不是同一条。
 DEFAULT_MAX_SNAP_M = 25.0
 
@@ -118,12 +126,13 @@ class Station:
                 % (self.station_id, self.route_id, route.route_id)
             )
         if self.s_m is not None:
-            if self.s_m > route.length_m + 1e-6:
+            if self.s_m > route.length_m + ROUTE_S_M_TOLERANCE_M:
                 raise ValueError(
                     "站点 %r 的 s_m=%.3f 超过路线 %r 的长度 %.3f"
                     % (self.station_id, self.s_m, route.route_id, route.length_m)
                 )
-            return float(self.s_m)
+            # 终点站可能因毫米级导出精度略超路线长度，夹到终点而不是报错。
+            return min(float(self.s_m), float(route.length_m))
         assert self.x is not None and self.y is not None
         s_m, lateral = route.project(self.x, self.y)
         if abs(lateral) > max_snap_m:

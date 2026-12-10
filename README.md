@@ -2,7 +2,7 @@
 
 下园（Undergarden）校巴的仿真、六路相机采集与 VLA 决策底座。本仓库负责「仿真 ↔ 数据 ↔ 模型」的边界：CARLA 里的校巴与六路相机、VLA 的输入/输出契约、异步推理保护、轨迹跟随、记录与重放，以及把校巴录制导出成 UniDriveVLA 能直接消费的 Bench2Drive 帧格式。
 
-> **本次整合（2026-12-06）**：本机原停在 PR #14，现已接入远端 `main`（#15–#23）并合并三个 VLA PR：#24 推理环境、#25 UniDriveVLA 适配器、#26 离线回放方案。合并后 `pytest` **277 passed**。
+> 校园 VLM 默认路径的实机证据、运行入口与未验收边界见 [`docs/campus-acceptance.md`](docs/campus-acceptance.md)。
 
 ## 当前状态
 
@@ -11,9 +11,9 @@
 | 下园地图 + 穿梭车闭环 | 可用 | `scripts/run_undergarden_shuttle.py` |
 | 六路相机挂载（唯一入口） | 可用 | `campus_vla/sim/mount.py`、`scripts/mount_cameras.py` |
 | 六路相机规格（`bus-proposed-v2`） | 提案值，未标定 | `campus_vla/sim/camera_specs.py` |
-| 六路同帧采集（缺帧不补） | 代码就绪，受本机渲染阻塞 | `scripts/record_six_cam.py` |
+| 六路同帧采集（缺帧不补） | 已有实跑样本，外参仍待标定 | `scripts/record_vla_log.py` |
 | VLA 决策底座（异步、超时、保护、重放） | 可用 | `campus_vla/agent/loop.py` |
-| VLM 任务 Agent（计划—执行—失败回退） | 可用（离线测试） | `campus_vla/mission/` |
+| VLM 任务 Agent（计划—执行—失败回退） | 默认校园路径已实机验收 | `campus_vla/mission/` |
 | 轨迹跟随（EgoTrajectory / PurePursuit） | 可用 | `campus_vla/traj/` |
 | UniDriveVLA 适配器（六路对位 + 轨迹→Action） | 可用，39 个用例 | `campus_vla/vla/unidrivevla.py` |
 | UniDriveVLA 模型推理 | 在集群 GPU 平台，仓库只注入 planner | `tools/vla/`、集群脚本 |
@@ -37,7 +37,7 @@ campus_vla/
 tools/vla/     5090 环境自检/搭建、8 处上游补丁、闭环与前瞻基准脚本
 scripts/       demo、穿梭车、六路采集、B2D 导出、决策重放、地图工具
 docs/          VLA 契约/适配器/回放/交接、BEV 契约、轨迹口径、下园部署
-tests/         277 个纯 Python 测试（不依赖 CARLA）
+tests/         纯 Python 测试（不依赖 CARLA）
 maps/          下园车道图与 xodr
 assets/        12 m 校巴资产（FBX / UE 绑定 / 预览）
 ```
@@ -47,7 +47,7 @@ assets/        12 m 校巴资产（FBX / UE 绑定 / 预览）
 ```powershell
 # Python 3.9–3.12（CARLA 客户端只提供到 cp312）
 pip install -r requirements.txt
-python -m pytest -q tests          # 277 passed，不需要 CARLA
+python -m pytest -q tests          # 不需要 CARLA
 
 python scripts/run_demo.py --scenario straight_static --adapter rule_yolo
 python scripts/run_undergarden_shuttle.py --carla-root D:\CARLA_0.9.16
@@ -88,7 +88,7 @@ VLAAdapter: name / latency_hint_s / reset(instruction) / act(obs)
 
 模型推理通过注入 `planner` 完成；仓库内不含 CUDA 代码。**`lateral_sign` 的符号尚未实测确认**，需用一条右转弯道对比 CARLA 真值 yaw 后定标。详见 `docs/vla-adapter.md`。
 
-### VLM 任务 Agent（PR #16）
+### VLM 任务 Agent
 
 `campus_vla/mission/` 把「一句话任务」变成结构化计划，再交给 `AgentLoop` 执行：
 
@@ -97,7 +97,9 @@ VLAAdapter: name / latency_hint_s / reset(instruction) / act(obs)
 - `ControlOverride`：暂停/中止；异步结果采用前再做一次 supervisor 复查；
 - 记录 `missions.jsonl`，与 `frames.jsonl` / `inferences.jsonl` 按 observation_id 关联。
 
-未在真实 CARLA / 真实 Qwen 上跑过，也未执行 M01–M08；公共契约仍待审查。
+本次交付的默认路径是 **Qwen 在任务开始时规划一次，随后由确定性路线／站点执行器跟进**；停站反馈复查是默认关闭的实验能力，不属于已验收主链。验收标签 `campus-accept-20261209`（`53705e5`）的 c01 两站与 c02 四站默认路径均有真实 CARLA＋Qwen 通过、零碰撞证据；合并后的代码仍须重新复验，不能直接沿用标签结果。
+
+校园路线与站点注册表已随仓库提供在 `missions/`，运行方式与验收断言见 [`docs/campus-acceptance.md`](docs/campus-acceptance.md)。`configs/acceptance.yaml` 里的 `vlm` 档使用固定 JSON 计划，不是实时 Qwen；两种结果不得混称。
 
 ## 六路相机与 UniDriveVLA 离线链路
 
@@ -164,7 +166,7 @@ python scripts/export_b2d_frames.py --recording runs/six_cam_001 `
 
 ## 已知问题
 
-1. **本机 CARLA 相机渲染不出帧**（2026-12-06）：服务端 tick 正常（~16 fps）、窗口存在，单路 RGB 只投递 1–3 帧后静默；`Town10HD_Opt` 与 `undergarden_real` 均复现，Editor 路线 10 分钟未起 RPC。修复方向：桌面会话把 `CarlaUE4-Win64-Shipping.exe` 设为「高性能 NVIDIA 处理器」。
+1. **相机渲染依赖运行会话**：已实测 `sensor_tick=0.2` 与前台窗口可连续出帧；每台批跑机器仍须先做渲染预检，不能把历史单台机器的故障当成普遍状态。
 2. **加速度/角速度**：`record_six_cam.py` 未采集，导出时显式填 0 并在 `manifest.json` 标注。
 3. **标定**：`bus-proposed-v2` 是提案值；`lateral_sign` 未实测。
 4. **六路 BEV 闭环**：仍是离线 Draft，`Observation` 为单图；六路 → VLA 走「录制 → 导出 → 离线推理」。
@@ -185,7 +187,6 @@ python scripts/export_b2d_frames.py --recording runs/six_cam_001 `
 
 ## 待办
 
-- [ ] 修好本机相机渲染，录出六路连续同帧样本
 - [ ] 用已知点/右转弯道核对 `lateral_sign` 与 `(x_bus, y_bus) = (y_b2d, x_b2d)`
 - [ ] 替换 Bench2Drive 固定内参为校巴实测标定
 - [ ] 六路实拍跑通 UniDriveVLA 离线轨迹

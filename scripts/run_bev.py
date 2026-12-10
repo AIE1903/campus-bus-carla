@@ -25,6 +25,47 @@ from campus_vla.run_info import git_state  # noqa: E402
 from campus_vla.sim.camera_specs import bus_camera_specs  # noqa: E402
 from campus_vla.vla.base import Action  # noqa: E402
 
+BEV_SAMPLE_DELAY_TICKS = 3
+BEV_IMAGE_WRITE_TIMEOUT_S = 30.0
+
+
+def prepare_scene(args, spec, specs):
+    from campus_vla.sim.scenario import build as build_scenario
+    from campus_vla.sim.world import CarlaEnv, TargetSpawnCollision
+
+    ego = spec.get("ego") or {}
+    authored_spawn = ego.get("spawn_xodr")
+    auto_search = args.scenario == "bev_surround" and authored_spawn is None and args.spawn_index is None
+    if args.spawn_index is not None:
+        candidates = [args.spawn_index]
+    elif auto_search:
+        candidates = range(args.spawn_attempts)
+    else:
+        candidates = [None]
+    rejected = []
+    for index in candidates:
+        spawn = authored_spawn if index is None else {"spawn_index": index}
+        env = CarlaEnv(town=args.town or spec.get("town"), render=not args.no_render,
+                       ego_blueprint=ego.get("blueprint"), ego_spawn=spawn,
+                       bev_rig=True, bev_specs=specs)
+        try:
+            runtime = build_scenario(env, spec)
+        except TargetSpawnCollision as exc:
+            count = len(env.world.get_map().get_spawn_points())
+            env.close()
+            if not auto_search:
+                raise
+            rejected.append({"index": index, "error": str(exc)})
+            print(f"BEV spawn {index} rejected: {exc}", file=sys.stderr, flush=True)
+            if index + 1 >= count:
+                break
+        except BaseException:
+            env.close()
+            raise
+        else:
+            return env, runtime, index, rejected
+    raise RuntimeError(f"四方位布局在 {len(rejected)} 个出生点均碰撞，详情见日志")
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -32,6 +73,10 @@ def main() -> int:
     parser.add_argument("--town", default=None)
     parser.add_argument("--frames", type=int, default=30)
     parser.add_argument("--run-id", default=None)
+    parser.add_argument("--spawn-index", type=int, default=None,
+                        help="固定 BEV 自车的 CARLA 出生点索引")
+    parser.add_argument("--spawn-attempts", type=int, default=24,
+                        help="bev_surround 无固定出生点时的最大尝试次数")
     parser.add_argument("--weights", default="yolo11n.pt")
     parser.add_argument("--conf", type=float, default=0.25)
     parser.add_argument("--device", default=None)
@@ -43,6 +88,8 @@ def main() -> int:
     args = parser.parse_args()
     if args.frames <= 0:
         parser.error("--frames 必须为正数")
+    if args.spawn_attempts <= 0 or (args.spawn_index is not None and args.spawn_index < 0):
+        parser.error("--spawn-attempts 必须为正数，--spawn-index 不得为负")
 
     specs = validate_rig(bus_camera_specs())
     detector = YoloDetector(
@@ -50,32 +97,27 @@ def main() -> int:
     )
     bev = BevRuntime(specs, detector, merge_distance_m=args.merge_distance_m)
 
-    from campus_vla.sim.scenario import build as build_scenario
-    from campus_vla.sim.world import CarlaEnv
-
     spec = scenarios.load(args.scenario)
-    ego = spec.get("ego") or {}
-    env = CarlaEnv(
-        town=args.town or spec.get("town"),
-        render=not args.no_render,
-        ego_blueprint=ego.get("blueprint"),
-        ego_spawn=ego.get("spawn_xodr"),
-        bev_rig=True,
-        bev_specs=specs,
-    )
-    runtime = None
+    if args.spawn_index is not None and (spec.get("ego") or {}).get("spawn_xodr") is not None:
+        parser.error("--spawn-index 与场景的 spawn_xodr 只能使用其中一个")
+    env, runtime, spawn_index, rejected_spawns = prepare_scene(args, spec, specs)
     samples = []
     try:
-        runtime = build_scenario(env, spec)
         meta = {
             "adapter": "bev_yolo_fusion",
             "scenario": args.scenario,
             **git_state(),
             "map": env.world.get_map().name,
             "vehicle_dynamics_blueprint": str(env.ego.type_id),
+            "ego_spawn_index": spawn_index,
+            "rejected_spawn_candidates": rejected_spawns,
             "bev_runtime": bev.describe(),
             "frames_requested": args.frames,
+            "sensor_frame_delay_ticks": BEV_SAMPLE_DELAY_TICKS,
             "record_bev_images": args.record_images,
+            "bev_image_write_timeout_s": (
+                BEV_IMAGE_WRITE_TIMEOUT_S if args.record_images else None
+            ),
             "truth_usage": "evaluation_only_after_fusion",
         }
         with Recorder(
@@ -83,12 +125,16 @@ def main() -> int:
             scenario=args.scenario,
             meta=meta,
         ) as recorder:
-            for _ in range(args.frames):
+            truth_by_frame = {}
+            for index in range(args.frames + BEV_SAMPLE_DELAY_TICKS):
                 tick = env.tick(Action(brake=1.0, intent="STOP"))
                 runtime.update(tick.timestamp)
-                batch = env.multi_camera_frame()
+                truth_by_frame[tick.ego_state.frame] = truth_from_actors(runtime.targets, env.ego)
+                if index < BEV_SAMPLE_DELAY_TICKS:
+                    continue
+                batch = env.multi_camera_frame(frame_delay=BEV_SAMPLE_DELAY_TICKS)
                 result = bev.process(batch)
-                truth = truth_from_actors(runtime.targets, env.ego)
+                truth = truth_by_frame.pop(batch.target_frame)
                 evaluation = evaluate_bev_result(
                     result,
                     truth,
@@ -103,6 +149,9 @@ def main() -> int:
                     result,
                     batch,
                     record_images=args.record_images,
+                    image_write_timeout_s=(
+                        BEV_IMAGE_WRITE_TIMEOUT_S if args.record_images else None
+                    ),
                     extra={
                         "truth_objects": truth,
                         "evaluation": evaluation,
@@ -150,13 +199,17 @@ def main() -> int:
         print(f"产物目录: {recorder.dir}")
         if summary["complete_samples"] == 0:
             return 2
-        if args.record_images and recorder.image_stats["dropped"]:
+        stats = recorder.image_stats
+        if args.record_images and (
+            stats["dropped"] or stats["errors"] or stats["written"] != stats["submitted"]
+        ):
             return 1
         return 0
     finally:
-        if runtime is not None:
+        try:
             runtime.close()
-        env.close()
+        finally:
+            env.close()
 
 
 if __name__ == "__main__":

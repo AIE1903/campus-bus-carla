@@ -361,6 +361,39 @@ def test_parser_accepts_ordered_route_sequence_but_not_mixed_sequence() -> None:
     assert excinfo.value.code == "multiple_skills"
 
 
+def test_terminal_braking_accounts_for_control_latency() -> None:
+    routes, stations, _ = _libs()
+    spec = resolve_spec(_Skill("follow_route", route_id="straight"), routes, stations)
+    actions = []
+    for latency_s in (0.0, 1.0):
+        controller = RouteSkillController(spec, control_latency_s=latency_s)
+        controller.start(_Ego(0.0))
+        action, _ = controller.step(_Ego(95.0), speed_mps=3.0, now_s=1.0)
+        actions.append(action)
+
+    baseline, guarded = actions
+    assert baseline.intent == "CRUISE" and baseline.throttle > 0.0
+    assert guarded.intent == "BRAKE" and guarded.throttle == 0.0
+    assert guarded.brake > 0.0
+    assert guarded.meta["route_control_latency_s"] == pytest.approx(1.0)
+
+
+def test_latency_guard_still_creeps_from_standstill_outside_terminal_radius() -> None:
+    routes, stations, _ = _libs()
+    spec = resolve_spec(_Skill("follow_route", route_id="straight"), routes, stations)
+    controller = RouteSkillController(spec, control_latency_s=1.0)
+    controller.start(_Ego(0.0))
+
+    action, status = controller.step(_Ego(99.4), speed_mps=0.0, now_s=1.0)
+    assert status.state == "driving"
+    assert status.distance_to_goal_m == pytest.approx(0.6)
+    assert action.intent == "CRUISE" and action.throttle > 0.0
+    assert action.brake == 0.0
+
+    with pytest.raises(ValueError, match="control_latency_s"):
+        RouteSkillController(spec, control_latency_s=-0.1)
+
+
 def test_projection_at_endpoint_does_not_count_overshoot_as_arrival() -> None:
     routes, stations, _ = _libs(
         [Station(station_id="gate", route_id="straight", s_m=20.0)]

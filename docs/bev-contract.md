@@ -1,6 +1,6 @@
 # 六相机 BEV 契约、离线实现与真实运行入口
 
-**状态：六路采集接线、逐路检测调度、同帧融合、Recorder 和真值评估代码已完成并通过离线测试；本分支尚未执行真实 CARLA 六路验收，公共契约仍待 B、仿真／A、D 审查。**
+**状态：六路采集、逐路检测调度、同帧融合、Recorder 与只读 Agent 观测已有真实运行样本；相机标定、融合覆盖、误差、耗时及控制收益尚未完成验收，公共契约仍待 B、仿真／A、D 审查。**
 **范围：公共类型、同步、共享测量、同帧融合、结构化输出、SVG、真实运行入口与评估。自车轨迹生成与跟随不属本契约。**
 
 ## 1. 已锁定的边界
@@ -93,6 +93,11 @@ python scripts/verify_bev_rig.py --frames 60 --json-out runs/bev_rig.json
 python scripts/run_bev.py --scenario bev_surround --frames 30 --record-images --svg
 ```
 
+默认四方位场景按索引尝试地图出生点。目标碰撞时保留整套四目标布局并换一个出生点。
+可用 `--spawn-index` 固定已验证点，`--spawn-attempts` 限制搜索次数。`meta.json` 记录最终索引和被拒绝的位置。
+采集使用 CARLA `SensorData.timestamp` 的浮点仿真时间，取前三个 tick 的实际相机帧与当时的自车位姿、目标真值配对。三帧延迟写入 `meta.json`，迟到缺帧仍保留缺失状态。
+显式 `--record-images` 时，六路 PNG 在队列满时等待写盘（单张最多 30 秒）；普通控制循环的异步写图也默认背压。只有显式超时才允许丢图；丢图、写盘错误或收尾后 `written != submitted` 均使 BEV 退出码为 1。
+
 尚待公共审查和真实联调：实际安装外参、真实六路逐帧同步与图像、逐路 YOLO 检出、真实覆盖／误差／耗时、后方真值扩展以及三类 CARLA 场景。`bus-proposed-v2` 仍是提案值，不是实测标定。不得把合成测试、假检测器调度测试或纯 Python 通过写成真实六相机闭环已完成。
 
 ## 8. world 接线进度（2026-12-01）
@@ -100,10 +105,10 @@ python scripts/run_bev.py --scenario bev_surround --frames 30 --record-images --
 已落地（默认关闭，不影响现有单相机路径）：
 
 - `campus_vla/bev/rig.py`：六路 `CameraSpec` 构造、契约顺序与朝向校验、同帧帧组组装、缺帧统计；纯函数，不依赖 CARLA。
-- `CarlaEnv(bev_rig=True)`：按 spec spawn 六路 RGB 相机，回调各自绑定 `camera_id`，保留 `image.frame`／`image.timestamp.elapsed_seconds`／`config_version`。
-- `CarlaEnv.multi_camera_frame()`：组装 `MultiCameraFrame`（含 `EgoPose`），**不做**同帧筛选，交给 `bev.sync`。
+- `CarlaEnv(bev_rig=True)`：按 spec spawn 六路 RGB 相机，回调各自绑定 `camera_id`，保留 `image.frame`／`image.timestamp`／`config_version`。
+- `CarlaEnv.multi_camera_frame(frame_delay=...)`：读取指定历史 tick 的缓存帧与同 tick `EgoPose`，完整性仍由 `bev.sync` 判定。
 - `CarlaEnv.bev_capture_report()`：记录本帧哪些相机有画面、哪些缺；缺帧不得等同于"没有目标"。
-- `tests/test_bev_rig.py`：11 条纯 Python 用例（顺序、朝向、重复／缺失／契约外 id、帧组组装、键不匹配）。
+- `tests/test_bev_rig.py`：纯 Python 用例覆盖顺序、朝向、重复／缺失／契约外 id、帧组组装、键不匹配、延迟帧与规划图身份。
 
 **仍缺、且必须由仿真侧给真值后才能算完成：**
 
@@ -115,4 +120,11 @@ python scripts/run_bev.py --scenario bev_surround --frames 30 --record-images --
 | 真实覆盖／误差／耗时 | C＋仿真 | 未做；需要真实六路画面才能谈覆盖 |
 
 结论不变：**采集、检测、融合和记录代码已就位，但本分支没有跑过真实六路，不得写成"真实六相机 BEV 已完成"。**
+
+## 9. 严格同帧录制与只读 Agent 接线（2026-12-07）
+
+- `bev/history.py::CameraHistory` 统一保存每路最近 8 帧；`CarlaEnv.multi_camera_frame_at()` 仍由 `bev.sync` 判定完整性，`assemblable_frames()` 只列可凑齐六路的帧号。
+- `scripts/record_vla_log.py` 对每个历史帧读取其**自身仿真时刻和同帧位姿**，不以当前 tick 替代。图像默认有界队列背压；manifest 分别记录帧数、图片数、丢图和写盘错误，任一图像不完整或整包无有效帧都返回非零。
+- `run_mission.py --bev-readonly` 通过 `ReadonlyBevBridge` 把融合目标、同步状态和来源写入 `Observation.extra["bev"]`，同时落到 `inferences.jsonl` 与 `bev/samples.jsonl`。该上下文 `control_role=observation_only`，不改变 Action；`--bev-record-images` 可额外保存六路 PNG。
+- 上述接线只有纯 Python 与假运行时验证。真实六路齐全率、覆盖／误差、端到端延迟和资源占用仍须在 CARLA 复测；外参提案值不得写成标定值。
 

@@ -23,6 +23,7 @@ from ..perception.measurement import DetectionMeasurement
 from ..perception.yolo import OBSTACLE_CLASSES
 from ..vla.base import Action
 from ..vla.rules import FixedRuleController
+from .prediction import ConstantVelocityPredictor
 from .tracking import MultiObjectTracker, TrackSnapshot
 
 
@@ -57,6 +58,7 @@ class TemporalRule:
         require_confirmed_for_stop: bool = True,
         near_recheck_s: float = NEAR_LOSS_RECHECK_S,
         near_recheck_speed_mps: float = NEAR_RECHECK_SPEED_MPS,
+        predictor: Optional[ConstantVelocityPredictor] = None,
     ) -> None:
         if far_missing_s <= 0.0 or near_missing_s < far_missing_s:
             raise ValueError("近场保留时间必须不短于远场保留时间，且远场必须为正数")
@@ -96,6 +98,7 @@ class TemporalRule:
         self.require_confirmed_for_stop = bool(require_confirmed_for_stop)
         self.near_recheck_s = float(near_recheck_s)
         self.near_recheck_speed_mps = float(near_recheck_speed_mps)
+        self.predictor = predictor or ConstantVelocityPredictor()
         #: 已经进入低速复查的 Track ID。只在内存里，按 Track 生命周期清理；
         #: 重放时由同一串观测重放出来，因此不引入墙钟依赖。
         self._recheck_ids: Set[int] = set()
@@ -126,6 +129,7 @@ class TemporalRule:
             "require_confirmed_for_stop": self.require_confirmed_for_stop,
             "near_recheck_s": self.near_recheck_s,
             "near_recheck_speed_mps": self.near_recheck_speed_mps,
+            "prediction": self.predictor.describe(),
         }
 
     # ------------------------------------------------------------ 选择与保持
@@ -263,6 +267,7 @@ class TemporalRule:
             if measurement.detection.class_name in obstacle_names
         ]
         tracks, time_rewound = self._update_tracks(timestamp_s, hazards)
+        predictions = self.predictor.predict_many(tracks)
         self._prune_recheck(tracks)
         self._update_near_loss_guard(tracks)
         selection = self._select_track(tracks, speed_mps)
@@ -363,6 +368,8 @@ class TemporalRule:
             "max_step_m": self.max_step_m,
             "time_rewound": time_rewound,
             "tracks": [track.as_dict() for track in tracks],
+            "predictions": [prediction.as_dict() for prediction in predictions],
+            "prediction_control_role": "read_only",
             "measurements": [
                 {
                     **measurement.as_dict(),

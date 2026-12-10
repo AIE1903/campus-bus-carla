@@ -4,8 +4,8 @@
 
 1. **同步模式 + 固定步长**：同一份代码两次跑必须得到同一条轨迹。
    异步模式下结果无法复现，也就无法归因。
-2. **相机 sensor_tick 与步长一致**：一帧图像严格对应一次 tick，
-   否则图像和车辆状态会错位，延迟指标直接失真。
+2. **保留传感器帧号与时间戳**：相机可以低于控制频率出图；没有新图时明确沿用
+   上一张 RGB，多路录制只按共同传感器帧组装，不把当前状态错配给历史图像。
 3. **距离/速度取 CARLA 真值**：评估关心「实际发生了什么」，
    不是「感知以为发生了什么」。
 
@@ -18,6 +18,8 @@ import os
 
 import math
 import queue
+import threading
+from collections import deque
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -58,6 +60,15 @@ ROLE_EGO = "carla_vla_ego"
 ROLE_TARGET = "carla_vla_target"
 #: 交给 Traffic Manager 的背景交通（traffic.py 用）
 ROLE_TRAFFIC = "carla_vla_traffic"
+BEV_FRAME_HISTORY = 8
+#: 自车位姿的保留长度，故意比相机历史长。
+#:
+#: 录制端拿「相机历史里的帧号」回调取位姿；相机各路的帧到达时刻不一致，
+#: 迟到的相机可能还带着比最新 tick 老好几拍的帧号。位姿只留 8 条时这些帧
+#: 取不到位姿，`ego_pose_at` 直接抛 RuntimeError，录制在第一帧就中断
+#: （12-07 实测 `没有缓存世界帧 394318 的自车位姿`）。位姿对象很小，多留
+#: 几十拍不影响内存，却能让迟到帧仍然有真实同帧位姿可用。
+BEV_POSE_HISTORY = 64
 
 
 @dataclass
@@ -84,6 +95,10 @@ class TickResult:
     ego_state: Optional[EgoState] = None
 
 
+class TargetSpawnCollision(RuntimeError):
+    """CARLA reported a collision at a requested target transform."""
+
+
 class CarlaEnv:
     """一个同步模式的 CARLA 世界 + 一辆自车 + 一台前视相机。"""
 
@@ -100,12 +115,15 @@ class CarlaEnv:
         ego_waypoint: Optional[Tuple[int, int, float]] = None,
         bev_rig: bool = False,
         bev_specs: Optional[Any] = None,
+        *,
+        wait_for_front_rgb: bool = False,
     ) -> None:
         import carla  # 延迟导入，见模块 docstring
 
         self._carla = carla
         self.delta_s = 1.0 / fps if fps else FIXED_DELTA_S
         self.horizon_m = OBSTACLE_HORIZON_M
+        self._wait_for_front_rgb = wait_for_front_rgb
 
         self.client = carla.Client(host, port)
         self.client.set_timeout(timeout_s)
@@ -119,7 +137,9 @@ class CarlaEnv:
             spawn_transform = waypoint.transform
             spawn_transform.location.z += 0.5
 
-        self._images: "queue.Queue[np.ndarray]" = queue.Queue()
+        self._images: "queue.Queue[tuple[int, float, np.ndarray]]" = queue.Queue()
+        self._last_image_stamp: Optional[tuple[int, float]] = None
+        self._last_image: Optional[np.ndarray] = None
         self._collided = False
         self._ego = None
         self._camera = None
@@ -127,11 +147,9 @@ class CarlaEnv:
         self._bev_specs_input = bev_specs
         self._bev_cameras: Dict[str, Any] = {}
         self._bev_specs: Dict[str, Any] = {}
-        #: 每个相机"最新一帧"的 CameraFrame（含身份与图像）
-        self._bev_latest: Dict[str, Any] = {}
-        #: 每路最近若干帧的环形缓冲。`_bev_latest` 只够融合用；录制要能回看 1–2 帧
-        #: 才能凑齐"同一 CARLA 帧的六路"（各路到达延迟不同步）。
-        self._bev_history: Any = None
+        self._bev_history: Optional[CameraHistory] = None
+        self._bev_poses: deque[EgoPose] = deque(maxlen=BEV_POSE_HISTORY)
+        self._bev_lock = threading.Lock()
         self._collision_sensor = None
         #: 本 env 自己 spawn 的障碍物（行人、目标车），距离计算必须算进去
         self._obstacles: list[Any] = []
@@ -212,6 +230,11 @@ class CarlaEnv:
             if not spawn_points:
                 raise RuntimeError("地图没有可用出生点")
             return spawn_points[0]
+        if "spawn_index" in spawn:
+            index = int(spawn["spawn_index"])
+            if not 0 <= index < len(spawn_points):
+                raise ValueError(f"出生点索引 {index} 超出地图的 {len(spawn_points)} 个出生点")
+            return spawn_points[index]
         road_id = int(spawn["road_id"])
         lane_id = int(spawn["lane_id"])
         s_m = float(spawn["s"])
@@ -335,7 +358,8 @@ class CarlaEnv:
         bp.set_attribute("image_size_x", str(CAMERA_WIDTH))
         bp.set_attribute("image_size_y", str(CAMERA_HEIGHT))
         bp.set_attribute("fov", str(CAMERA_FOV))
-        bp.set_attribute("sensor_tick", "0.2")  # 5 Hz：0.0 在本机会让客户端 0xC0000409
+        # 校园主验收按标签的前视节奏出图。其他入口仍使用 5 Hz，避免本机原生崩溃。
+        bp.set_attribute("sensor_tick", "0.0" if self._wait_for_front_rgb else "0.2")
 
         # 相机位置按车辆包围盒算，不写死常数——写死的话换车型就会拍到自己
         # 驾驶室内部（第一次试跑就拍到了仪表台和方向盘）。
@@ -381,6 +405,7 @@ class CarlaEnv:
         """
         carla = self._carla
         specs = validate_rig(self._bev_specs_input or placeholder_specs())
+        self._bev_history = CameraHistory(specs, max_frames=BEV_FRAME_HISTORY)
         bps = self.world.get_blueprint_library()
         for spec in specs:
             bp = bps.find("sensor.camera.rgb")
@@ -398,8 +423,6 @@ class CarlaEnv:
             camera.listen(self._make_bev_callback(spec))
             self._bev_cameras[spec.camera_id] = camera
             self._bev_specs[spec.camera_id] = spec
-        # 历史环容量 8：相机延迟实测 1–2 帧，8 足以覆盖抖动
-        self._bev_history = CameraHistory(tuple(self._bev_specs.values()), max_frames=8)
 
     def _make_bev_callback(self, spec: Any):
         """每个相机一个回调，闭包绑定自己的 camera_id——否则分不清是谁的图。"""
@@ -417,54 +440,80 @@ class CarlaEnv:
                 config_version=spec.config_version,
                 image=bgra[:, :, :3][:, :, ::-1].copy(),
             )
-            self._bev_latest[spec.camera_id] = frame
-            if self._bev_history is not None:
-                self._bev_history.push(frame)
+            with self._bev_lock:
+                if self._bev_history is not None:
+                    self._bev_history.push(frame)
 
         return _on_bev_image
 
-    def multi_camera_frame_at(self, target_frame: int, target_timestamp: float) -> Any:
-        """按 CARLA 帧号**精确**组装六路（录制用）。
-
-        与 ``multi_camera_frame()`` 的区别：那个用"每路最新帧"，够融合用；
-        这个允许回看历史，凑"同一帧的六路"，凑不齐时 ``result.complete`` 为 False。
-
-        返回 ``bev.sync.SyncResult``（含 ``excluded`` 原因），不抛错 —— 录制端要统计丢帧原因。
-        """
+    def multi_camera_frame_at(
+        self,
+        target_frame: int,
+        target_timestamp: Optional[float] = None,
+    ) -> Any:
+        """按帧号返回严格同帧的 SyncResult；时间缺省时取该帧自身时间。"""
         if self._bev_history is None:
             raise RuntimeError("未启用 bev_rig：需要 CarlaEnv(bev_rig=True)")
-        return self._bev_history.select(target_frame, target_timestamp)
+        with self._bev_lock:
+            return self._bev_history.select(target_frame, target_timestamp)
 
-    def assemblable_frames(self) -> list:
-        """当前缓冲里**能凑齐六路**的帧号（升序）。录制端按它逐个取。"""
+    def available_frames(self) -> List[int]:
+        """历史里出现过的全部候选帧号，供录制端统计不完整帧。"""
         if self._bev_history is None:
             return []
-        return self._bev_history.complete_frame_ids()
+        with self._bev_lock:
+            return self._bev_history.frame_ids()
 
-    def multi_camera_frame(self) -> Any:
-        """本 tick 的六路候选帧组。未启用六路时抛错，避免静默拿到空帧。"""
+    def assemblable_frames(self) -> List[int]:
+        """当前历史里能凑齐六路的帧号，不使用每路最新帧拼帧。"""
+        if self._bev_history is None:
+            return []
+        with self._bev_lock:
+            return self._bev_history.complete_frame_ids()
+
+    def ego_pose_at(self, target_frame: int) -> EgoPose:
+        """读取目标相机帧对应的自车位姿，禁止拿当前 tick 位姿替代。"""
+        with self._bev_lock:
+            pose = next(
+                (item for item in self._bev_poses if item.sensor_frame == int(target_frame)),
+                None,
+            )
+        if pose is None:
+            raise RuntimeError(f"没有缓存世界帧 {target_frame} 的自车位姿")
+        return pose
+
+    def multi_camera_frame(self, frame_delay: int = 0) -> Any:
+        """取指定 tick 对应的真实相机帧，GPU 延迟时可读取缓存中的旧 tick。"""
         if not self._bev_cameras:
             raise RuntimeError("未启用 bev_rig：需要 CarlaEnv(bev_rig=True)")
+        if not 0 <= frame_delay < BEV_FRAME_HISTORY:
+            raise ValueError(f"相机帧延迟必须在 [0, {BEV_FRAME_HISTORY - 1}]")
+        snapshot = self.world.get_snapshot()
+        target = int(snapshot.frame) - frame_delay
+        pose = self.ego_pose(snapshot) if not frame_delay else self.ego_pose_at(target)
+        sync = self.multi_camera_frame_at(target, pose.sim_timestamp)
         return assemble_multi_camera_frame(
-            target_frame=int(self.world.get_snapshot().frame),
-            sim_timestamp=self.world_time,
-            captured=dict(self._bev_latest),
-            ego_pose=self.ego_pose(),
+            target_frame=target,
+            sim_timestamp=pose.sim_timestamp,
+            captured={frame.camera_id: frame for frame in sync.frames},
+            ego_pose=pose,
         )
 
-    def ego_pose(self) -> EgoPose:
+    def ego_pose(self, snapshot: Any = None) -> EgoPose:
         """自车位姿。和障碍物真值分开：位姿是传感器伙伴，真值只用于评估。"""
+        snapshot = snapshot if snapshot is not None else self.world.get_snapshot()
         transform = self._ego.get_transform()
         rotation = transform.rotation
         return EgoPose(
-            sensor_frame=int(self.world.get_snapshot().frame),
-            sim_timestamp=self.world_time,
+            sensor_frame=int(snapshot.frame),
+            sim_timestamp=float(snapshot.timestamp.elapsed_seconds),
             x_m=float(transform.location.x),
             y_m=float(transform.location.y),
             z_m=float(transform.location.z),
             roll_deg=float(rotation.roll),
             pitch_deg=float(rotation.pitch),
             yaw_deg=float(rotation.yaw),
+            speed_mps=self.speed_mps,
         )
 
     def bev_capture_report(self) -> Dict[str, Any]:
@@ -472,10 +521,17 @@ class CarlaEnv:
 
         缺帧必须写进记录——不然"没检出目标"和"压根没图"会被混为一谈。
         """
+        with self._bev_lock:
+            captured = {}
+            if self._bev_history is not None:
+                for frame in self._bev_history.candidates():
+                    current = captured.get(frame.camera_id)
+                    if current is None or frame.sensor_frame > current.sensor_frame:
+                        captured[frame.camera_id] = frame
         return {
             "enabled": bool(self._bev_cameras),
-            "captured": sorted(self._bev_latest),
-            "missing": list(missing_camera_ids(self._bev_latest)),
+            "captured": sorted(captured),
+            "missing": list(missing_camera_ids(captured)),
             "config_versions": sorted(
                 {spec.config_version for spec in self._bev_specs.values()}
             ),
@@ -497,27 +553,39 @@ class CarlaEnv:
         raw = np.frombuffer(image.raw_data, dtype=np.uint8)
         bgra = raw.reshape((image.height, image.width, 4))
         # CARLA 给的是 BGRA，转成 RGB 再交给模型
-        self._images.put(bgra[:, :, :3][:, :, ::-1].copy())
+        rgb = bgra[:, :, :3][:, :, ::-1].copy()
+        self._images.put((int(image.frame), float(image.timestamp), rgb))
 
     def _on_collision(self, event: Any) -> None:
         self._collided = True
 
     def _next_image(self, timeout_s: float = 5.0) -> np.ndarray:
-        """取本 tick 对应的那一帧。丢掉积压的旧帧，只留最新的。"""
+        """读取最新送达的前视图，按配置等待下一张或复用上一张。"""
         try:
-            frame = self._images.get_nowait()
-        except queue.Empty:
-            last = getattr(self, "_last_image", None)
-            if last is not None:  # sensor_tick>0 时并非每 tick 都有新图，立即沿用上一帧
-                return last
-            try:
+            if self._wait_for_front_rgb or self._last_image is None:
                 frame = self._images.get(timeout=timeout_s)
-            except queue.Empty as exc:
-                raise RuntimeError("等不到相机图像：检查 CARLA 是否在渲染、sensor_tick 设置") from exc
+            else:
+                frame = self._images.get_nowait()
+        except queue.Empty as exc:
+            if not self._wait_for_front_rgb and self._last_image is not None:
+                return self._last_image
+            raise RuntimeError("等不到相机图像：检查 CARLA 是否在渲染、sensor_tick 设置") from exc
         while not self._images.empty():
             frame = self._images.get_nowait()
-        self._last_image = frame
-        return frame
+        sensor_frame, sensor_timestamp, rgb = frame
+        self._last_image_stamp = (sensor_frame, sensor_timestamp)
+        self._last_image = rgb
+        return rgb
+
+    def planning_observation(self, hold_action: Any) -> tuple[TickResult, int, float]:
+        """停车等待晚于场景布置完成的前视图，跳过 GPU 管线中的旧帧。"""
+        setup_frame = int(self.world.get_snapshot().frame)
+        for _ in range(8):
+            tick = self.tick(hold_action)
+            stamp = self._last_image_stamp
+            if stamp is not None and stamp[0] > setup_frame:
+                return tick, stamp[0], stamp[1]
+        raise RuntimeError(f"未收到场景布置帧 {setup_frame} 之后的规划图像")
 
     # ------------------------------------------------------------ 主循环接口
 
@@ -573,6 +641,40 @@ class CarlaEnv:
         self._start_location = tf.location
         self._start_forward = tf.get_forward_vector()
 
+    def update_spectator(
+        self,
+        back_m: float = 14.0,
+        up_m: float = 6.5,
+        pitch_deg: float = -16.0,
+    ) -> bool:
+        """让服务端窗口的观察者第三人称跟随自车；返回是否真的移动了。
+
+        验收要求「窗口里能看到校巴」，而 `CarlaEnv` 本身不动观察者：不跟随的话
+        窗口可能停在地图角落。这里只做视角设置，失败（没有 spectator、窗口
+        被关掉）不抛错，返回 False 由调用方记录。
+        """
+        if self._ego is None or self.world is None:
+            return False
+        try:
+            spectator = self.world.get_spectator()
+        except RuntimeError:
+            return False
+        pose = self._ego.get_transform()
+        yaw = math.radians(float(pose.rotation.yaw))
+        location = self._carla.Location(
+            x=pose.location.x - back_m * math.cos(yaw),
+            y=pose.location.y - back_m * math.sin(yaw),
+            z=pose.location.z + up_m,
+        )
+        try:
+            spectator.set_transform(self._carla.Transform(
+                location,
+                self._carla.Rotation(pitch=float(pitch_deg), yaw=float(pose.rotation.yaw)),
+            ))
+        except RuntimeError:
+            return False
+        return True
+
     @property
     def progress_m(self) -> float:
         """沿起始朝向走过的距离（米）。弯道上不适用，本项目是直道。"""
@@ -601,6 +703,9 @@ class CarlaEnv:
 
         snapshot = self.world.get_snapshot()
         timestamp = float(snapshot.timestamp.elapsed_seconds)
+        if self._bev_cameras:
+            with self._bev_lock:
+                self._bev_poses.append(self.ego_pose(snapshot))
         return TickResult(
             timestamp=timestamp,
             frame=self._next_image(),
@@ -756,8 +861,56 @@ class CarlaEnv:
         spawn_transform = (
             carla.Transform(location, rotation) if rotation is not None else carla.Transform(location)
         )
-        actor = self.world.spawn_actor(bp, spawn_transform)
+        try:
+            actor = self.world.spawn_actor(bp, spawn_transform)
+        except RuntimeError as exc:
+            if "collision at spawn position" not in str(exc).lower():
+                raise
+            raise TargetSpawnCollision(
+                f"{blueprint_id} offset={offset_m:g} m lateral={lateral_m:g} m "
+                f"at ({location.x:.2f}, {location.y:.2f}, {location.z:.2f}): {exc}"
+            ) from exc
         # ★ 必须登记，否则真值距离看不到它
+        self._obstacles.append(actor)
+        return actor
+
+    def spawn_obstacle_at(
+        self,
+        *,
+        x: float,
+        y: float,
+        yaw_deg: float,
+        blueprint_id: str = "vehicle.audi.tt",
+        z_offset_m: float = 0.3,
+    ) -> Any:
+        """在给定世界坐标放一个目标（校园场景按路线弧长算出来的点）。
+
+        z 用路面高度 + ``z_offset_m``；``yaw_deg`` 是 CARLA 世界航向（度）。
+        出生点被占时抛 ``TargetSpawnCollision``，不静默把目标挪到别处——
+        挪走会让「占道」场景变成「空路」，比直接失败更糟。
+        """
+        carla = self._carla
+        bps = self.world.get_blueprint_library()
+        bp = bps.find(blueprint_id)
+        bp.set_attribute("role_name", ROLE_TARGET)
+
+        location = carla.Location(x=float(x), y=float(y), z=0.0)
+        try:
+            waypoint = self.world.get_map().get_waypoint(location, project_to_road=True)
+            road_z = float(waypoint.transform.location.z)
+        except RuntimeError:
+            road_z = 0.0
+        location.z = road_z + float(z_offset_m)
+        transform = carla.Transform(location, carla.Rotation(yaw=float(yaw_deg)))
+        try:
+            actor = self.world.spawn_actor(bp, transform)
+        except RuntimeError as exc:
+            if "collision at spawn position" not in str(exc).lower():
+                raise
+            raise TargetSpawnCollision(
+                f"{blueprint_id} at ({location.x:.2f}, {location.y:.2f}, "
+                f"{location.z:.2f}) yaw={yaw_deg:.1f}: {exc}"
+            ) from exc
         self._obstacles.append(actor)
         return actor
 
@@ -801,6 +954,11 @@ class CarlaEnv:
     # ------------------------------------------------------------ 清理
 
     def close(self) -> None:
+        for camera in self._bev_cameras.values():
+            try:
+                camera.stop()
+            except RuntimeError:
+                pass
         for actor in [
             *self._obstacles,
             *self._bev_cameras.values(),
@@ -816,7 +974,9 @@ class CarlaEnv:
                     pass
         self._obstacles.clear()
         self._bev_cameras.clear()
-        self._bev_latest.clear()
+        with self._bev_lock:
+            self._bev_history = None
+            self._bev_poses.clear()
         self._camera = self._collision_sensor = self._ego = None
         self._chase = None
 

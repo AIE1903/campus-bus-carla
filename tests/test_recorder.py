@@ -146,8 +146,8 @@ def test_missions_jsonl_and_frame_mission_fields(tmp_path: Path) -> None:
     assert (recorder_dir / image_file).is_file()
 
 
-def test_slow_disk_drops_images_instead_of_blocking_the_control_loop(tmp_path: Path) -> None:
-    """写盘跟不上时按队列上限丢图并计数，控制循环不被阻塞。"""
+def test_slow_disk_applies_backpressure_without_dropping_images(tmp_path: Path) -> None:
+    """队列满时等待写线程，提交过的验收图像必须全部落盘。"""
 
     def slow_write(path, image, params):  # noqa: ANN001 - 模拟慢盘
         time.sleep(0.05)
@@ -161,11 +161,60 @@ def test_slow_disk_drops_images_instead_of_blocking_the_control_loop(tmp_path: P
             for index in range(20):
                 recorder.write(_result(1.0 + index * 0.05), Action(throttle=0.5))
             elapsed = time.monotonic() - started
-            stats = recorder.image_stats
-    assert stats["dropped"] > 0
-    assert elapsed < 1.0          # 20 帧同步写 0.05 s/张会远超 1 s
-    events = [
+        stats = recorder.image_stats
+    assert stats["submitted"] == stats["written"] == 20
+    assert stats["dropped"] == 0 and stats["errors"] == []
+    assert stats["backpressure_waits"] > 0
+    assert stats["backpressure_wait_s"] > 0.0
+    assert elapsed >= 0.5
+    assert len(list((recorder.dir / "images").glob("*.jpg"))) == 20
+
+
+def test_bev_images_wait_for_slow_disk_without_dropping_a_frame(
+    tmp_path: Path, monkeypatch
+) -> None:
+    def slow_write(path, image, params):  # noqa: ANN001 - 模拟慢盘
+        time.sleep(0.001)
+        path.write_bytes(b"x")
+
+    monkeypatch.setattr("campus_vla.recorder._imwrite_unicode", slow_write)
+    with Recorder(
+        run_id="bev_slow",
+        out_root=tmp_path,
+        image_every_n=1000,
+        max_pending_images=1,
+    ) as recorder:
+        for sample_index in range(30):
+            batch = SimpleNamespace(frames=tuple(
+                SimpleNamespace(
+                    image=np.zeros((2, 2, 3), dtype=np.uint8),
+                    sensor_frame=100 + sample_index,
+                    camera_id="camera_%d" % camera_index,
+                )
+                for camera_index in range(6)
+            ))
+            result = SimpleNamespace(as_dict=lambda: {"status": "complete"})
+            recorder.write_bev(
+                result,
+                batch,
+                record_images=True,
+                image_write_timeout_s=1.0,
+            )
+        recorder_dir = recorder.dir
+
+    stats = recorder.image_stats
+    assert stats["submitted"] == stats["written"] == 180
+    assert stats["dropped"] == 0 and stats["errors"] == []
+    images = list((recorder_dir / "bev" / "images").glob("*.png"))
+    assert len(images) == 180
+    rows = [
         json.loads(line)
-        for line in (recorder.dir / "events.jsonl").read_text(encoding="utf-8").splitlines()
+        for line in (recorder_dir / "bev" / "samples.jsonl").read_text(
+            encoding="utf-8"
+        ).splitlines()
     ]
-    assert any(event["event"] == "image_writer_summary" for event in events)
+    assert len(rows) == 30
+    for row in rows:
+        assert len(row["images"]) == 6
+        assert all(image["queued"] for image in row["images"])
+        assert all((recorder_dir / image["image_file"]).is_file() for image in row["images"])

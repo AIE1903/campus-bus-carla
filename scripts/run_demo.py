@@ -136,7 +136,7 @@ def main() -> int:
             "completed": runtime.completed,
             "interaction": runtime.interaction_metrics(),
             "scenario_metrics": runtime.collect_metrics,
-            # 图像异步线程：丢图数量必须进 summary，否则“每次推理都有输入图”的重放前提会静默失效。
+            # 背压与显式超时丢弃都必须进 summary，否则图像重放前提会静默失效。
             "image_writer": recorder.image_stats,
         })
         (recorder.dir / "summary.json").write_text(
