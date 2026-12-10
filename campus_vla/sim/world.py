@@ -115,12 +115,15 @@ class CarlaEnv:
         ego_waypoint: Optional[Tuple[int, int, float]] = None,
         bev_rig: bool = False,
         bev_specs: Optional[Any] = None,
+        *,
+        wait_for_front_rgb: bool = False,
     ) -> None:
         import carla  # 延迟导入，见模块 docstring
 
         self._carla = carla
         self.delta_s = 1.0 / fps if fps else FIXED_DELTA_S
         self.horizon_m = OBSTACLE_HORIZON_M
+        self._wait_for_front_rgb = wait_for_front_rgb
 
         self.client = carla.Client(host, port)
         self.client.set_timeout(timeout_s)
@@ -355,7 +358,8 @@ class CarlaEnv:
         bp.set_attribute("image_size_x", str(CAMERA_WIDTH))
         bp.set_attribute("image_size_y", str(CAMERA_HEIGHT))
         bp.set_attribute("fov", str(CAMERA_FOV))
-        bp.set_attribute("sensor_tick", "0.2")  # 5 Hz：0.0 在本机会让客户端 0xC0000409
+        # 校园主验收按标签的前视节奏出图。其他入口仍使用 5 Hz，避免本机原生崩溃。
+        bp.set_attribute("sensor_tick", "0.0" if self._wait_for_front_rgb else "0.2")
 
         # 相机位置按车辆包围盒算，不写死常数——写死的话换车型就会拍到自己
         # 驾驶室内部（第一次试跑就拍到了仪表台和方向盘）。
@@ -556,16 +560,16 @@ class CarlaEnv:
         self._collided = True
 
     def _next_image(self, timeout_s: float = 5.0) -> np.ndarray:
-        """返回当前已送达的最新图像，保留它的原始传感器身份。"""
+        """读取最新送达的前视图，按配置等待下一张或复用上一张。"""
         try:
-            frame = self._images.get_nowait()
-        except queue.Empty:
-            if self._last_image is not None:  # sensor_tick>0 时并非每 tick 都有新图，立即沿用上一帧
-                return self._last_image
-            try:
+            if self._wait_for_front_rgb or self._last_image is None:
                 frame = self._images.get(timeout=timeout_s)
-            except queue.Empty as exc:
-                raise RuntimeError("等不到相机图像：检查 CARLA 是否在渲染、sensor_tick 设置") from exc
+            else:
+                frame = self._images.get_nowait()
+        except queue.Empty as exc:
+            if not self._wait_for_front_rgb and self._last_image is not None:
+                return self._last_image
+            raise RuntimeError("等不到相机图像：检查 CARLA 是否在渲染、sensor_tick 设置") from exc
         while not self._images.empty():
             frame = self._images.get_nowait()
         sensor_frame, sensor_timestamp, rgb = frame

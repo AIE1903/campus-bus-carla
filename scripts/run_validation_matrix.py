@@ -200,6 +200,7 @@ def campus_cases(args):
                 instruction=CAMPUS_INSTRUCTIONS["min"],
                 plan_path=CAMPUS_MIN_PLAN,
                 duration=max(float(args.duration), CAMPUS_MIN_DURATION_S),
+                extra=("--wait-for-front-rgb",),
             ),
             _campus_case(
                 args, "c02_campus_full_route",
@@ -207,6 +208,7 @@ def campus_cases(args):
                 instruction=CAMPUS_INSTRUCTIONS["full"],
                 plan_path=CAMPUS_FULL_PLAN,
                 duration=max(float(args.duration), CAMPUS_FULL_DURATION_S),
+                extra=("--wait-for-front-rgb",),
             ),
         ]
 

@@ -535,6 +535,8 @@ def test_campus_integrated_cases_are_qwen_route_runs_without_mission_file():
     for case in cases:
         args = case["args"]
         assert "--campus-accept" in args
+        assert "--wait-for-front-rgb" in args
+        assert "--mission-feedback" not in args
         assert "--mission-file" not in args
         assert args[args.index("--planner") + 1] == "qwen"
         assert args[args.index("--routes") + 1].endswith("undergarden_routes.json")
@@ -571,6 +573,7 @@ def test_campus_feedback_accepts_one_departure_and_one_terminal_review_for_two_s
     from scripts.run_validation_matrix import build_cases, feedback_check
 
     case, full = build_cases(_campus_args(suite="campus-feedback", yolo_weights="weights.pt"), "batch")
+    assert all("--wait-for-front-rgb" not in item["args"] for item in (case, full))
     assert [item["mission_feedback"]["min_reviews"] for item in (case, full)] == [2, 4]
     assert case["args"][case["args"].index("--yolo-weights") + 1] == "weights.pt"
     events = [

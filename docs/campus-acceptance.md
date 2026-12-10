@@ -1,6 +1,6 @@
 # 校园集成验收（campus-integrated）
 
-**状态：验收标签 `campus-accept-20261209`（`53705e5`）的默认路径已通过真实 Undergarden＋Qwen 验收。** c01 两站与 c02 四站均完成任务、逐站停稳 dwell 且零碰撞。默认路径由 Qwen 在任务开始时规划一次，随后由确定性路线／站点执行器跟进；默认关闭的停站反馈复查不属于这项结论。合并该标签后的新代码仍须重新执行本页验收，不能直接沿用标签结果。
+**状态：12 月 9 日的真实 Undergarden＋Qwen 跑批中，c01 两站和 c02 四站均通过。** 默认路径由 Qwen 在任务开始时规划一次，随后由确定性路线／站点执行器跟进，默认关闭停站反馈复查。验收标签 `campus-accept-20261209`（`53705e5`）用于固定交付基线。历史通过批次使用了同步的执行机源码副本，现场记录的五个文件哈希与 `de2d70b` 一致。本页验收需在实际交付的版本上重新执行。
 
 ## 1. 为什么不复用 Town10 套件
 
@@ -27,7 +27,7 @@ git fetch --tags origin
 git switch --detach campus-accept-20261209
 ```
 
-当前仓库已在 `missions/` 提供验收时使用的路线与站点库：
+集成代码在 `missions/` 提供验收时使用的路线与站点库。检出历史标签时需另行提供这两个文件：
 
 - `missions/undergarden_routes.json`：路线 `undergarden_adjusted_v1`，版本 `2026-12-04-v1`；
 - `missions/undergarden_stations.json`：四个已核验站点，`require_verified=true`。
@@ -129,6 +129,7 @@ python scripts/run_validation_matrix.py --suite campus-integrated `
 
 注意：
 
+- `campus-integrated` 自动启用 `--wait-for-front-rgb`，前视相机每个仿真步请求出图，读取时等待新图，超时则报错。图像保留传感器原始帧号以处理渲染流水线延迟。运行产物的 `meta.wait_for_front_rgb` 记录是否启用该模式；六路 BEV 和常规跑批仍按各自原有配置采集；
 - 校园用例的仿真时长下限为两站 240 s、完整路线 600 s，不沿用直道 120 s；
 - 子进程墙钟默认 1800 s（含 Qwen 首次加载），超时只记「未完成」；子进程统一 `PYTHONIOENCODING=utf-8` 与 `PYTHONUTF8=1`，日志文件按 UTF-8 保存；
 - Qwen 默认 `max_new_tokens=512`，多站 prompt 只要求有序 `stop_at_station`，避免 128 token 截断与额外 `follow_route`；不放宽 schema；

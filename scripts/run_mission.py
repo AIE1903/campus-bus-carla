@@ -161,6 +161,8 @@ def main() -> int:
                         help="本次任务要求的计划文件；模型给出别的路线／站点顺序时保持停车并判失败")
     parser.add_argument("--campus-accept", action="store_true",
                         help="校园验收硬检查：必须是 undergarden_real＋校巴＋qwen＋无 --mission-file")
+    parser.add_argument("--wait-for-front-rgb", action="store_true",
+                        help="前视相机每仿真步出图，读取时等待新图（校园主验收使用）")
     parser.add_argument("--allow-protection", nargs="*", default=None,
                         help="显式声明允许的保护介入计数；会写入 meta 供独立复核")
     parser.add_argument("--follow", action="store_true",
@@ -306,6 +308,7 @@ def main() -> int:
         ego_spawn=ego_cfg.get("spawn_xodr"),
         bev_rig=bev_enabled,
         bev_specs=bev_specs,
+        wait_for_front_rgb=args.wait_for_front_rgb,
     )
     campus_facts = None
     if args.campus_accept:
@@ -375,6 +378,7 @@ def main() -> int:
             "mission_instruction": instruction,
             "mission_file": args.mission_file,
             "render_mode": "no_render" if args.no_render else "rgb",
+            "wait_for_front_rgb": args.wait_for_front_rgb,
             "vehicle_dynamics_blueprint": str(env.ego.type_id),
             "ego_spawn_xodr": ego_cfg.get("spawn_xodr"),
             "scenario_targets": spec.get("targets") or [],

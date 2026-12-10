@@ -50,6 +50,7 @@ def test_carla_rgb_timestamp_and_delayed_frame_use_matching_pose():
 
 def test_front_image_hold_last_returns_rgb_and_preserves_sensor_stamp():
     env = CarlaEnv.__new__(CarlaEnv)
+    env._wait_for_front_rgb = False
     env._images = queue.Queue()
     env._last_image = None
     env._last_image_stamp = None
@@ -61,6 +62,26 @@ def test_front_image_hold_last_returns_rgb_and_preserves_sensor_stamp():
     assert env._next_image() is newer
     assert env._last_image_stamp == (41, 4.05)
     assert env._next_image() is newer
+    assert env._last_image_stamp == (41, 4.05)
+
+
+def test_front_image_wait_mode_requires_new_rgb_after_each_read():
+    env = CarlaEnv.__new__(CarlaEnv)
+    env._wait_for_front_rgb = True
+    env._images = queue.Queue()
+    env._last_image = None
+    env._last_image_stamp = None
+    first = np.full((1, 1, 3), 10, dtype=np.uint8)
+    second = np.full((1, 1, 3), 20, dtype=np.uint8)
+    env._images.put((40, 4.0, first))
+
+    assert env._next_image(timeout_s=0) is first
+    with pytest.raises(RuntimeError, match="等不到相机图像"):
+        env._next_image(timeout_s=0)
+    assert env._last_image_stamp == (40, 4.0)
+
+    env._images.put((41, 4.05, second))
+    assert env._next_image(timeout_s=0) is second
     assert env._last_image_stamp == (41, 4.05)
 
 
