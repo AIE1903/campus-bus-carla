@@ -4,6 +4,8 @@
 
 ## 运行仓库内的例子
 
+学校仿真校巴可以直接选用带实际制动输出的 `campus_corrected_rule`。每次生成校巴后，车辆会按所选配置记录四轮实际制动扭矩。[接入学校车控](school-adapter.md) · [校巴制动配置](../../docs/campusbus-ue-import.md)
+
 在仓库根目录安装既有项目依赖。复现实验使用 Ultralytics 8.3.228、PyTorch 2.7.1 和 CUDA 12.8。CPU 也可运行。权重来自 Ultralytics 官方发布，加载时检查完整 SHA256。以下命令用于 PowerShell。
 
 ```powershell
