@@ -240,6 +240,7 @@ def main() -> int:
             "mission_file": args.mission_file,
             "render_mode": "no_render" if args.no_render else "rgb",
             "vehicle_dynamics_blueprint": str(env.ego.type_id),
+            "campus_bus_brakes": env.bus_brakes,
             "ego_spawn_xodr": ego_cfg.get("spawn_xodr"),
             "traffic_seed": (spec.get("traffic") or {}).get("seed"),
             "route_id": None,

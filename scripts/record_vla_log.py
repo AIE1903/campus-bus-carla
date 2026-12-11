@@ -239,6 +239,7 @@ def main() -> int:
             "adapter": args.adapter,
             "town": town,
             "map": env.world.get_map().name if getattr(env, "world", None) else None,
+            "campus_bus_brakes": env.bus_brakes,
         }) if writer else {}
         env.close()
 

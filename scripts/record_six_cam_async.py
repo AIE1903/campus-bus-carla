@@ -26,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from campus_vla.sim.bus_brakes import configure_bus_brakes
 from campus_vla.sim.camera_specs import bus_camera_specs, validate_specs
 
 
@@ -77,6 +78,7 @@ def main() -> int:
         if vehicle is None:
             raise RuntimeError("failed to spawn vehicle")
         print("vehicle spawned", flush=True)
+        bus_brakes = configure_bus_brakes(vehicle)
 
         def _on_image(camera_id, image):
             buffers[camera_id][int(image.frame)] = image
@@ -126,6 +128,7 @@ def main() -> int:
                                                     "width": spec.width, "height": spec.height,
                                                     "fov_deg": spec.fov_deg}
                 meta = {
+                    "campus_bus_brakes": bus_brakes,
                     "frame": frame,
                     "sim_time_s": float(snapshot.timestamp.elapsed_seconds),
                     "vehicle": {

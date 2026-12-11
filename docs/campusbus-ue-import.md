@@ -48,6 +48,27 @@ UE 的 Skeleton `Sockets` 属性在 4.26 Python API 中是 protected，无法通
   另改轮宽 30 cm、单轮 60 kg、悬挂 1.5 Hz、前轮转角 45°；
 - 已做物理/驾驶测试，见 `bus-validation.md`。
 
+### 驾驶实验的常规制动设置
+
+CARLA 0.9.16 的 v1.1.2 校巴质量为 12,000 千克，四轮的常规制动扭矩上限均为 450 牛·米，
+沿用了 Audi A2 轮的数值。在 LG600 空路从 3.21 米/秒直接满刹，至车速首次低于或等于
+0.2 米/秒，三次均用时 7.50 秒、行驶 12.40 米。只把每轮常规制动上限提高到 1,800 牛·米，
+相同起刹状态下三次均为 2.25 秒、4.23 米。这是该仿真资产的空路对照结果；实车参数需另行标定。
+
+`CarlaEnv` 和下园校巴驾驶脚本在生成自车后默认应用 `corrected_1800`，
+并从 CARLA 读回各轮参数。短程和任务驾驶在运行的 `meta.json` 中记录
+`campus_bus_brakes`，包含配置、质量和修改前后的四轮扭矩值。复现历史配置时，
+可给本次进程设置环境变量 `CAMPUS_BUS_BRAKE_PROFILE=legacy_450`。
+两种配置只调整 `vehicle.aie1903.campusbus` 自车的常规制动。
+
+独立实验运行器取得新生成的自车后，在第一个驾驶步前调用以下接口，并将回执写入运行记录。
+
+```python
+from campus_vla.sim.bus_brakes import configure_bus_brakes
+
+meta["campus_bus_brakes"] = configure_bus_brakes(ego, profile="corrected_1800")
+```
+
 ## 物理碰撞修复（针对组员反馈）
 
 `BP_CampusBus` 复制自 `BP_AudiA2` 后，继承的 `VehicleBounds` BoxComponent 仍是 Audi 尺寸：

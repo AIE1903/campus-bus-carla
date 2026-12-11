@@ -29,6 +29,19 @@ class _Observation:
     point: np.ndarray
     detection: Detection
     clear: bool
+    standing_height: float | None
+    calibrated_height: float | None
+    position_source: str
+
+
+@dataclass
+class _Candidate:
+    foot: np.ndarray
+    detection: Detection
+    ambiguous: bool
+    bottom_clipped: bool
+    head_ray: np.ndarray | None
+    standing_height: float | None
 
 
 @dataclass
@@ -77,7 +90,8 @@ class CampusForecaster:
 
     The first accepted observation can report present occupancy. Motion needs two
     observations separated by at least 80 ms. Detection coordinates are in native
-    image pixels. Call reset() before starting a new stream or replaying a trip.
+    image pixels. A bottom-clipped box can use a visible head and the same
+    track's measured standing height instead of the bottom border. Call reset() before starting a new stream or replaying a trip.
     """
 
     def __init__(
@@ -104,6 +118,7 @@ class CampusForecaster:
         if self._weights.shape != (3,) or not np.isfinite(self._weights).all():
             raise ValueError("expected three finite displacement coefficients")
         self._cx, self._cy = width / 2, height / 2
+        self._height_px = height
         self._focal = self._cx / math.tan(math.radians(horizontal_fov_deg) / 2)
         self.reset()
 
@@ -113,15 +128,18 @@ class CampusForecaster:
         self._last_time: float | None = None
         self._vehicle_view: _VehicleView | None = None
 
-    def _ground(self, box, camera, road_z):
-        direction = camera[:3, :3] @ [
+    def _ray(self, box, pixel_y, camera):
+        return camera[:3, :3] @ [
             1.0,
             (box.center_x - self._cx) / self._focal,
-            -(box.bottom - self._cy) / self._focal,
+            -(pixel_y - self._cy) / self._focal,
         ]
-        if direction[2] >= -0.01:
+
+    @staticmethod
+    def _intersection(direction, camera, plane_z):
+        if abs(direction[2]) <= 0.01:
             return None
-        scale = (road_z - camera[2, 3]) / direction[2]
+        scale = (plane_z - camera[2, 3]) / direction[2]
         if 0.2 < scale < 100.0:
             return camera[:2, 3] + scale * direction[:2]
         return None
@@ -145,13 +163,50 @@ class CampusForecaster:
         self._vehicle_view = None
         return []
 
-    def _associate(self, candidates, time, origin, right, forward):
+    def _candidate(self, person, vehicles, camera, road_z):
+        foot = self._intersection(
+            self._ray(person, person.bottom, camera), camera, road_z
+        )
+        if foot is None:
+            return None
+        clipped = person.bottom >= 0.99 * self._height_px
+        top = (
+            self._ray(person, person.y1, camera)
+            if person.y1 > 0.01 * self._height_px
+            else None
+        )
+        height = None
+        if not clipped and top is not None:
+            # At the visible foot position, estimate the height of this person's head
+            # from the top ray. Partial or implausible observations cannot calibrate it.
+            horizontal = top[:2]
+            length_sq = float(horizontal @ horizontal)
+            if length_sq > 1e-8:
+                scale = float((foot - camera[:2, 3]) @ horizontal) / length_sq
+                observed_height = camera[2, 3] + scale * top[2] - road_z
+                if 0.6 <= observed_height <= 2.4:
+                    height = float(observed_height)
+        return _Candidate(
+            foot, person, _inside_vehicle_window(person, vehicles), clipped, top, height
+        )
+
+    def _associate(self, candidates, time, origin, right, forward, camera, road_z):
         possible = []
         for tid, history in self._tracks.items():
             last = history[-1]
             dt = time - last.time
-            for i, (point, _, ambiguous) in enumerate(candidates):
-                if ambiguous and not any(
+            height = last.calibrated_height
+            for i, candidate in enumerate(candidates):
+                point, source = candidate.foot, "feet"
+                if candidate.bottom_clipped:
+                    source = "clipped_feet"
+                    if height is not None and candidate.head_ray is not None:
+                        head_point = self._intersection(
+                            candidate.head_ray, camera, road_z + height
+                        )
+                        if head_point is not None:
+                            point, source = head_point, "head"
+                if candidate.ambiguous and not any(
                     s.clear and time - s.time <= TRACK_WINDOW_S for s in history
                 ):
                     continue
@@ -162,13 +217,19 @@ class CampusForecaster:
                 side_gate, depth_gate = 0.6 + 4.0 * dt, 0.8 + 0.075 * span + 3.0 * dt
                 if side_error <= side_gate and depth_error <= depth_gate:
                     possible.append(
-                        (side_error / side_gate + depth_error / depth_gate, tid, i)
+                        (
+                            side_error / side_gate + depth_error / depth_gate,
+                            tid,
+                            i,
+                            point,
+                            source,
+                        )
                     )
         assigned = {}
         used_tracks = set()
-        for _, tid, i in sorted(possible):
+        for _, tid, i, point, source in sorted(possible, key=lambda match: match[:3]):
             if i not in assigned and tid not in used_tracks:
-                assigned[i] = tid
+                assigned[i] = (tid, point, source)
                 used_tracks.add(tid)
         return assigned
 
@@ -221,22 +282,48 @@ class CampusForecaster:
         candidates = []
         for d in detections:
             if d.class_name == "person":
-                point = self._ground(d, camera, road_z)
-                if point is not None:
-                    candidates.append((point, d, _inside_vehicle_window(d, vehicles)))
-        matches = self._associate(candidates, t, origin, right, forward)
+                candidate = self._candidate(d, vehicles, camera, road_z)
+                if candidate is not None:
+                    candidates.append(candidate)
+        matches = self._associate(candidates, t, origin, right, forward, camera, road_z)
         deferred = []
-        for i, (point, d, ambiguous) in enumerate(candidates):
-            tid = matches.get(i)
-            if tid is None:
-                if ambiguous:
-                    deferred.append(_xyxy(d))
+        for i, candidate in enumerate(candidates):
+            if i in matches:
+                tid, point, source = matches[i]
+            else:
+                if candidate.ambiguous:
+                    deferred.append(_xyxy(candidate.detection))
                     continue
+                point = candidate.foot
+                source = "clipped_feet" if candidate.bottom_clipped else "feet"
                 tid = self._next_id
                 self._next_id += 1
                 self._tracks[tid] = []
             history = self._tracks[tid]
-            history.append(_Observation(t, point, d, not ambiguous))
+            # Height belongs to this identity; motion-window eviction must not erase it
+            # while only the head is visible. New tracks never inherit this value.
+            calibration = history[-1].calibrated_height if history else None
+            sample_height = (
+                candidate.standing_height if not candidate.ambiguous else None
+            )
+            if sample_height is not None:
+                recent = [
+                    h.standing_height
+                    for h in history
+                    if h.standing_height is not None and t - h.time <= TRACK_WINDOW_S
+                ]
+                calibration = float(np.median([*recent, sample_height]))
+            history.append(
+                _Observation(
+                    t,
+                    point,
+                    candidate.detection,
+                    not candidate.ambiguous,
+                    sample_height,
+                    calibration,
+                    source,
+                )
+            )
             self._tracks[tid] = [
                 s for s in history if t - s.time <= TRACK_WINDOW_S + 1e-7
             ]
@@ -257,6 +344,17 @@ class CampusForecaster:
         age = t - last.time
         long = _speed(history, right, TRACK_WINDOW_S)
         short = _speed(history, right, 0.65)
+        if last.position_source == "head":
+            # Do not turn a change of landmark (foot to head) into lateral velocity.
+            head_history = []
+            for sample in reversed(history):
+                if sample.position_source != "head":
+                    break
+                head_history.append(sample)
+            head_history.reverse()
+            head_long = _speed(head_history, right, TRACK_WINDOW_S)
+            if head_long is not None:
+                long, short = head_long, _speed(head_history, right, 0.65)
         if short is None:
             short = long
         point = last.point + right * (0.0 if short is None else short * age)
@@ -281,6 +379,7 @@ class CampusForecaster:
             "observed": age == 0.0,
             "age": round(age, 6),
             "source_t": last.time,
+            "position_source": last.position_source,
             "lateral_m": lateral,
             "forward_m": distance,
             "dy1": dy,

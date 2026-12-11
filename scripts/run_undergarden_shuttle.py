@@ -49,8 +49,10 @@ def main() -> int:
     view.add_argument("--follow", action="store_true", help="follow the shuttle in the CARLA window")
     args = parser.parse_args()
 
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     sys.path.insert(0, str(args.carla_root / "PythonAPI" / "carla"))
     import carla
+    from campus_vla.sim.bus_brakes import configure_bus_brakes
     from agents.navigation.global_route_planner import GlobalRoutePlanner
     from agents.navigation.local_planner import LocalPlanner
 
@@ -107,21 +109,26 @@ def main() -> int:
             parser.error("--run-id must be a directory name")
         run_dir = Path(__file__).resolve().parents[1] / "runs" / args.run_id
         run_dir.mkdir(parents=True, exist_ok=False)
-        (run_dir / "meta.json").write_text(json.dumps({
-            "map": road_map.name,
-            "carla_server_version": client.get_server_version(),
-            "carla_client_version": client.get_client_version(),
-            "vehicle": vehicle_id,
-            "traffic_profile": args.traffic_profile,
-            "rendering_enabled": not args.no_render,
-            "fixed_delta_seconds": STEP,
-        }, indent=2) + "\n", encoding="utf-8")
     started = time.monotonic()
     try:
         world.apply_settings(settings)
         spawn = start.transform
         spawn.location.z += 1.15
         vehicle = world.spawn_actor(library.find(vehicle_id), spawn)
+        bus_brakes = configure_bus_brakes(vehicle)
+        if bus_brakes is not None:
+            print(f"CAMPUS_BUS_BRAKES {json.dumps(bus_brakes)}", flush=True)
+        if run_dir is not None:
+            (run_dir / "meta.json").write_text(json.dumps({
+                "map": road_map.name,
+                "carla_server_version": client.get_server_version(),
+                "carla_client_version": client.get_client_version(),
+                "vehicle": vehicle_id,
+                "campus_bus_brakes": bus_brakes,
+                "traffic_profile": args.traffic_profile,
+                "rendering_enabled": not args.no_render,
+                "fixed_delta_seconds": STEP,
+            }, indent=2) + "\n", encoding="utf-8")
         sensor = world.spawn_actor(
             library.find("sensor.other.collision"), carla.Transform(), attach_to=vehicle
         )

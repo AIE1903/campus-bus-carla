@@ -31,6 +31,7 @@ from ..bev.rig import (
     placeholder_specs,
     validate_rig,
 )
+from .bus_brakes import CAMPUS_BUS_ID, configure_bus_brakes, resolve_bus_brake_profile
 from .ego_state import EgoState, ego_state_from_actor
 from ..config import (
     CAMERA_BACK_FROM_FRONT_M,
@@ -100,9 +101,12 @@ class CarlaEnv:
         ego_waypoint: Optional[Tuple[int, int, float]] = None,
         bev_rig: bool = False,
         bev_specs: Optional[Any] = None,
+        bus_brake_profile: Optional[str] = None,
     ) -> None:
         import carla  # 延迟导入，见模块 docstring
 
+        if ego_blueprint == CAMPUS_BUS_ID:
+            bus_brake_profile = resolve_bus_brake_profile(bus_brake_profile)
         self._carla = carla
         self.delta_s = 1.0 / fps if fps else FIXED_DELTA_S
         self.horizon_m = OBSTACLE_HORIZON_M
@@ -142,12 +146,17 @@ class CarlaEnv:
         self.camera_offset: Tuple[float, float] = (0.0, 0.0)
         self.camera_height_m: float = 1.6
 
+        previous_settings = self.world.get_settings()
         self._apply_settings(render)
         # ★ 先清掉上一次运行残留的 actor。CARLA 服务器不会在客户端退出时
         #   自动回收 actor；残留车辆会挤在新自车的出生点上，导致「车原地不动、
         #   真值量到别人」。
-        self._cleanup_stale_actors()
-        self._spawn_ego(ego_blueprint, ego_spawn, spawn_transform)
+        try:
+            self._cleanup_stale_actors()
+            self._spawn_ego(ego_blueprint, ego_spawn, spawn_transform, bus_brake_profile)
+        except Exception:
+            self.world.apply_settings(previous_settings)
+            raise
         self._attach_camera()
         self._chase = None
         self._attach_chase_camera()
@@ -236,6 +245,7 @@ class CarlaEnv:
         blueprint_id: Optional[str],
         spawn: Optional[Dict[str, Any]] = None,
         spawn_transform: Any = None,
+        bus_brake_profile: Optional[str] = None,
     ) -> None:
         bps = self.world.get_blueprint_library()
         bp = bps.find(blueprint_id) if blueprint_id else self._pick_vehicle(bps)
@@ -254,6 +264,12 @@ class CarlaEnv:
             self._clear_near(point.location, radius=8.0)
             self._ego = self.world.spawn_actor(bp, point)
 
+        try:
+            self.bus_brakes = configure_bus_brakes(self._ego, bus_brake_profile)
+        except Exception:
+            self._ego.destroy()
+            self._ego = None
+            raise
         self._ego.set_autopilot(False)
         # ★ 先静置几帧。车刚生成时可能还在下落/悬挂回弹，这段时间油门无效，
         #   表现为「给了油门车不动」，很容易误判成控制 bug。

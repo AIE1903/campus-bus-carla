@@ -85,3 +85,62 @@ def test_release_coefficients_are_reproducible_without_private_frames():
     assert len(stats) == 26
     assert model["displacement"] == pytest.approx(RELEASE_DISPLACEMENT, abs=1e-11)
     assert fit(stats, ["adult_v1"])["supervised_motion"] < model["supervised_motion"]
+
+
+@pytest.mark.parametrize("sign,expected", [(1, "left"), (-1, "right")])
+def test_visible_head_keeps_crossing_direction_when_the_feet_leave_the_image(
+    sign, expected
+):
+    predictor = CampusForecaster(horizontal_fov_deg=90)
+    for i, depth in enumerate([6.0, 5.0, 4.0, 3.2, 2.6]):
+        side = sign * (2.7 - 0.14 * i)
+        camera = CAMERA.copy()
+        camera[0, 3] = 6.0 - depth
+        ego = dict(EGO, x=camera[0, 3])
+        cx = 960 + 960 * side / depth
+        top = 540 + 960 * (2.0 - 1.6) / depth
+        feet = min(1078, 540 + 960 * 2.0 / depth)
+        box = Detection(0, "person", 0.9, cx - 10, top, cx + 10, feet)
+        result = predictor.update(i * 0.2, [box], camera, ego)
+        assert len(result["tracks"]) == 1
+        tr = result["tracks"][0]
+        assert tr["track_id"] == 1
+        assert tr["lateral_m"] == pytest.approx(side)
+    assert tr["position_source"] == "head"
+    assert tr["direction"] == expected
+    assert tr["warning"]
+    assert tr["box"][3] == 1078
+
+
+def test_first_bottom_clipped_box_cannot_assume_an_unknown_persons_height():
+    predictor = CampusForecaster(horizontal_fov_deg=90)
+    cropped = Detection(0, "person", 0.9, 940, 750, 980, 1078)
+    for t in [0.0, 0.1]:
+        tracks = step(predictor, t, cropped)["tracks"]
+        assert len(tracks) == 1 and tracks[0]["track_id"] == 1
+        assert tracks[0]["position_source"] == "clipped_feet"
+    predictor.reset()
+    assert step(predictor, 0.0, cropped)["tracks"][0]["dy1"] is None
+
+
+def test_height_survives_continuous_crop_but_is_discarded_when_identity_expires():
+    predictor = CampusForecaster(horizontal_fov_deg=90)
+    depths = [4.4, 4.0, 3.6, 3.25, 2.8, 2.55] + [2.4] * 15
+    for i, depth in enumerate(depths):
+        camera = CAMERA.copy()
+        camera[0, 3] = depths[0] - depth
+        ego = dict(EGO, x=camera[0, 3])
+        cx = 960 + 960 * 1.50 / depth
+        top = 540 + 960 * 0.4 / depth
+        bottom = min(1080, 540 + 960 * 2 / depth)
+        box = Detection(0, "person", 0.92, cx - 12, top, cx + 12, bottom)
+        result = predictor.update(0.2 * i, [box], camera, ego)
+        (track,) = result["tracks"]
+        assert track["track_id"] == 1 and track["lateral_m"] == pytest.approx(1.5)
+        assert track["in_lane"] and track["warning"]
+    assert track["position_source"] == "head"
+    t = 0.2 * (len(depths) - 1)
+    assert predictor.update(t + 1.5, [], camera, ego)["tracks"] == []
+    (new,) = predictor.update(t + 1.7, [box], camera, ego)["tracks"]
+    assert new["track_id"] != track["track_id"]
+    assert new["position_source"] == "clipped_feet" and new["dy1"] is None

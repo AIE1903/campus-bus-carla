@@ -29,6 +29,7 @@ from typing import Any, Dict
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from campus_vla.sim.bus_brakes import configure_bus_brakes  # noqa: E402
 from campus_vla.sim.camera_specs import bus_camera_specs, validate_specs  # noqa: E402
 from campus_vla.sim.mount import attach_six_cameras, detach_cameras  # noqa: E402
 
@@ -124,6 +125,7 @@ def main() -> int:
         if vehicle is None:
             raise RuntimeError("failed to spawn vehicle at spawn point %d" % args.spawn_index)
         log("vehicle spawned")
+        bus_brakes = configure_bus_brakes(vehicle)
         if args.throttle or args.steer:
             log("constant control throttle=%.2f steer=%.2f" % (args.throttle, args.steer))
 
@@ -207,6 +209,7 @@ def main() -> int:
                 }
 
             meta = {
+                "campus_bus_brakes": bus_brakes,
                 "frame": frame,
                 "sim_time_s": float(snapshot.timestamp.elapsed_seconds),
                 "vehicle": {

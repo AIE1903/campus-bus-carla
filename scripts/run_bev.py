@@ -73,6 +73,7 @@ def main() -> int:
             **git_state(),
             "map": env.world.get_map().name,
             "vehicle_dynamics_blueprint": str(env.ego.type_id),
+            "campus_bus_brakes": env.bus_brakes,
             "bev_runtime": bev.describe(),
             "frames_requested": args.frames,
             "record_bev_images": args.record_images,

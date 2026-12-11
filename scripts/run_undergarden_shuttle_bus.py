@@ -111,8 +111,10 @@ def main() -> int:
     view.add_argument("--follow", action="store_true", help="follow the shuttle in the CARLA window")
     args = parser.parse_args()
 
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     sys.path.insert(0, str(args.carla_root / "PythonAPI" / "carla"))
     import carla
+    from campus_vla.sim.bus_brakes import configure_bus_brakes
     from agents.navigation.global_route_planner import GlobalRoutePlanner
     from agents.navigation.local_planner import LocalPlanner
 
@@ -193,6 +195,7 @@ def main() -> int:
             vehicle.set_transform(spawn)
             vehicle.set_target_velocity(carla.Vector3D(0, 0, 0))
             vehicle.set_target_angular_velocity(carla.Vector3D(0, 0, 0))
+        print(f"CAMPUS_BUS_BRAKES {json.dumps(configure_bus_brakes(vehicle))}", flush=True)
         sensor = world.spawn_actor(
             library.find("sensor.other.collision"), carla.Transform(), attach_to=vehicle
         )

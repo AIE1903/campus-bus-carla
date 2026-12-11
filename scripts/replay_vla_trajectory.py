@@ -120,6 +120,9 @@ def main() -> int:
     t0 = time.monotonic()
     last = vehicle.get_transform()
     try:
+        from campus_vla.sim.bus_brakes import configure_bus_brakes
+
+        bus_brakes = configure_bus_brakes(vehicle)
         for _ in range(int(args.max_seconds / args.dt)):
             world.tick()
             current = vehicle.get_transform()
@@ -169,6 +172,7 @@ def main() -> int:
             pass
 
     summary = {
+        "campus_bus_brakes": bus_brakes,
         "path_points": points,
         "path_world": path,
         "pose": pose,

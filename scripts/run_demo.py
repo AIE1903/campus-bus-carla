@@ -97,6 +97,7 @@ def main() -> int:
             **git_state(),
             "python_version": sys.version.split()[0],
             "ego_spawn_xodr": ego_cfg.get("spawn_xodr"),
+            "campus_bus_brakes": env.bus_brakes,
             "traffic_seed": (spec.get("traffic") or {}).get("seed"),
             "town": town,
             "map": env.world.get_map().name,
