@@ -1,0 +1,3 @@
+﻿case,profile,method,n,hold_limit,memory_decisions,memory_full,memory_slow_mode,latest_fresh_obstacle_s,last_any_box_s,last_forecast_warning_s,last_base_full_brake_s,max_memory_time_since_fresh_s,end_gap_since_fresh_s,last25_no_boxes,last25_no_warning,last25_held,last25_full,last25_slow,last25_cruise
+cross_v3_d12,corrected_1800,final_5bf9a21f,174,200,109,109,0,13.050000194460154,13.250000197440386,13.450000200420618,34.85000051930547,21.800000324845314,21.800000324845314,25,25,25,25,0,0
+cross_v5_d12,corrected_1800,final_5bf9a21f,174,200,125,125,0,9.850000146776438,11.050000164657831,10.250000152736902,34.85000051930547,25.00000037252903,25.00000037252903,25,25,25,25,0,0

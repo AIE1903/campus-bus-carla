@@ -1,0 +1,722 @@
+[
+  {
+    "trial": "stock_r1",
+    "mode": "stock",
+    "physics": {
+      "mass_kg": 12000.0,
+      "drag_coefficient": 0.30000001192092896,
+      "center_of_mass": [
+        0.5999999642372131,
+        0.0,
+        -0.25
+      ],
+      "drag_damping_zero_throttle_clutch_engaged": 2.0,
+      "drag_damping_zero_throttle_clutch_disengaged": 0.3499999940395355,
+      "wheels": [
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 0.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 0.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 900.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 900.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        }
+      ],
+      "automatic_gearbox": true,
+      "engine_moi": 1.0,
+      "max_rpm": 6300.0
+    },
+    "n_post_steps": 151,
+    "v_before_command_mps": 3.212071645265537,
+    "v_first_readback_mps": 3.2100243594430347,
+    "initial_x_m": 564.013916015625,
+    "position_error_m": 0.0006725805290685007,
+    "gear": 1,
+    "start_readback": 42987,
+    "stop_s": 7.5,
+    "distance_m": 12.403687148668665,
+    "final_v": 0.0008492818206513114,
+    "last_elapsed": 7.5,
+    "elapsed_command_to_stop_s": 7.55
+  },
+  {
+    "trial": "coast_r1",
+    "mode": "coast",
+    "physics": {
+      "mass_kg": 12000.0,
+      "drag_coefficient": 0.30000001192092896,
+      "center_of_mass": [
+        0.5999999642372131,
+        0.0,
+        -0.25
+      ],
+      "drag_damping_zero_throttle_clutch_engaged": 2.0,
+      "drag_damping_zero_throttle_clutch_disengaged": 0.3499999940395355,
+      "wheels": [
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 0.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 0.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 900.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 900.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        }
+      ],
+      "automatic_gearbox": true,
+      "engine_moi": 1.0,
+      "max_rpm": 6300.0
+    },
+    "n_post_steps": 734,
+    "v_before_command_mps": 3.212071645265537,
+    "v_first_readback_mps": 3.2117898514552574,
+    "initial_x_m": 564.013916015625,
+    "position_error_m": 0.0006725805290685007,
+    "gear": 1,
+    "start_readback": 43411,
+    "stop_s": 36.65,
+    "distance_m": 43.49386794889539,
+    "final_v": 0.19911474452846686,
+    "last_elapsed": 36.65,
+    "elapsed_command_to_stop_s": 36.7
+  },
+  {
+    "trial": "torque4_r1",
+    "mode": "torque4",
+    "physics": {
+      "mass_kg": 12000.0,
+      "drag_coefficient": 0.30000001192092896,
+      "center_of_mass": [
+        0.5999999642372131,
+        0.0,
+        -0.25
+      ],
+      "drag_damping_zero_throttle_clutch_engaged": 2.0,
+      "drag_damping_zero_throttle_clutch_disengaged": 0.3499999940395355,
+      "wheels": [
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 1800.0,
+          "handbrake_torque_nm": 0.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 1800.0,
+          "handbrake_torque_nm": 0.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 1800.0,
+          "handbrake_torque_nm": 900.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 1800.0,
+          "handbrake_torque_nm": 900.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        }
+      ],
+      "automatic_gearbox": true,
+      "engine_moi": 1.0,
+      "max_rpm": 6300.0
+    },
+    "n_post_steps": 46,
+    "v_before_command_mps": 3.212071645265537,
+    "v_first_readback_mps": 3.2047984556162485,
+    "initial_x_m": 564.013916015625,
+    "position_error_m": 0.0006725805290685007,
+    "gear": 1,
+    "start_readback": 44418,
+    "stop_s": 2.25,
+    "distance_m": 4.225952342814167,
+    "final_v": 0.19641693945650257,
+    "last_elapsed": 2.25,
+    "elapsed_command_to_stop_s": 2.3
+  },
+  {
+    "trial": "stock_sham_r1",
+    "mode": "stock_sham",
+    "physics": {
+      "mass_kg": 12000.0,
+      "drag_coefficient": 0.30000001192092896,
+      "center_of_mass": [
+        0.5999999642372131,
+        0.0,
+        -0.25
+      ],
+      "drag_damping_zero_throttle_clutch_engaged": 2.0,
+      "drag_damping_zero_throttle_clutch_disengaged": 0.3499999940395355,
+      "wheels": [
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 0.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 0.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 900.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 900.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        }
+      ],
+      "automatic_gearbox": true,
+      "engine_moi": 1.0,
+      "max_rpm": 6300.0
+    },
+    "n_post_steps": 151,
+    "v_before_command_mps": 3.212071645265537,
+    "v_first_readback_mps": 3.2100243594430347,
+    "initial_x_m": 564.013916015625,
+    "position_error_m": 0.0006725805290685007,
+    "gear": 1,
+    "start_readback": 44737,
+    "stop_s": 7.5,
+    "distance_m": 12.403687148668665,
+    "final_v": 0.0008492818206513114,
+    "last_elapsed": 7.5,
+    "elapsed_command_to_stop_s": 7.55
+  },
+  {
+    "trial": "stock_r2",
+    "mode": "stock",
+    "physics": {
+      "mass_kg": 12000.0,
+      "drag_coefficient": 0.30000001192092896,
+      "center_of_mass": [
+        0.5999999642372131,
+        0.0,
+        -0.25
+      ],
+      "drag_damping_zero_throttle_clutch_engaged": 2.0,
+      "drag_damping_zero_throttle_clutch_disengaged": 0.3499999940395355,
+      "wheels": [
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 0.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 0.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 900.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 900.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        }
+      ],
+      "automatic_gearbox": true,
+      "engine_moi": 1.0,
+      "max_rpm": 6300.0
+    },
+    "n_post_steps": 151,
+    "v_before_command_mps": 3.212071645265537,
+    "v_first_readback_mps": 3.2100243594430347,
+    "initial_x_m": 564.013916015625,
+    "position_error_m": 0.0006725805290685007,
+    "gear": 1,
+    "start_readback": 45161,
+    "stop_s": 7.5,
+    "distance_m": 12.403687148668665,
+    "final_v": 0.0008492818206513114,
+    "last_elapsed": 7.5,
+    "elapsed_command_to_stop_s": 7.55
+  },
+  {
+    "trial": "coast_r2",
+    "mode": "coast",
+    "physics": {
+      "mass_kg": 12000.0,
+      "drag_coefficient": 0.30000001192092896,
+      "center_of_mass": [
+        0.5999999642372131,
+        0.0,
+        -0.25
+      ],
+      "drag_damping_zero_throttle_clutch_engaged": 2.0,
+      "drag_damping_zero_throttle_clutch_disengaged": 0.3499999940395355,
+      "wheels": [
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 0.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 0.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 900.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 900.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        }
+      ],
+      "automatic_gearbox": true,
+      "engine_moi": 1.0,
+      "max_rpm": 6300.0
+    },
+    "n_post_steps": 734,
+    "v_before_command_mps": 3.212071645265537,
+    "v_first_readback_mps": 3.2117898514552574,
+    "initial_x_m": 564.013916015625,
+    "position_error_m": 0.0006725805290685007,
+    "gear": 1,
+    "start_readback": 45585,
+    "stop_s": 36.65,
+    "distance_m": 43.49386794889539,
+    "final_v": 0.19911474452846686,
+    "last_elapsed": 36.65,
+    "elapsed_command_to_stop_s": 36.7
+  },
+  {
+    "trial": "torque4_r2",
+    "mode": "torque4",
+    "physics": {
+      "mass_kg": 12000.0,
+      "drag_coefficient": 0.30000001192092896,
+      "center_of_mass": [
+        0.5999999642372131,
+        0.0,
+        -0.25
+      ],
+      "drag_damping_zero_throttle_clutch_engaged": 2.0,
+      "drag_damping_zero_throttle_clutch_disengaged": 0.3499999940395355,
+      "wheels": [
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 1800.0,
+          "handbrake_torque_nm": 0.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 1800.0,
+          "handbrake_torque_nm": 0.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 1800.0,
+          "handbrake_torque_nm": 900.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 1800.0,
+          "handbrake_torque_nm": 900.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        }
+      ],
+      "automatic_gearbox": true,
+      "engine_moi": 1.0,
+      "max_rpm": 6300.0
+    },
+    "n_post_steps": 46,
+    "v_before_command_mps": 3.212071645265537,
+    "v_first_readback_mps": 3.2047984556162485,
+    "initial_x_m": 564.013916015625,
+    "position_error_m": 0.0006725805290685007,
+    "gear": 1,
+    "start_readback": 46592,
+    "stop_s": 2.25,
+    "distance_m": 4.225952342814167,
+    "final_v": 0.19641693945650257,
+    "last_elapsed": 2.25,
+    "elapsed_command_to_stop_s": 2.3
+  },
+  {
+    "trial": "stock_sham_r2",
+    "mode": "stock_sham",
+    "physics": {
+      "mass_kg": 12000.0,
+      "drag_coefficient": 0.30000001192092896,
+      "center_of_mass": [
+        0.5999999642372131,
+        0.0,
+        -0.25
+      ],
+      "drag_damping_zero_throttle_clutch_engaged": 2.0,
+      "drag_damping_zero_throttle_clutch_disengaged": 0.3499999940395355,
+      "wheels": [
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 0.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 0.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 900.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 900.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        }
+      ],
+      "automatic_gearbox": true,
+      "engine_moi": 1.0,
+      "max_rpm": 6300.0
+    },
+    "n_post_steps": 151,
+    "v_before_command_mps": 3.212071645265537,
+    "v_first_readback_mps": 3.2100243594430347,
+    "initial_x_m": 564.013916015625,
+    "position_error_m": 0.0006725805290685007,
+    "gear": 1,
+    "start_readback": 46911,
+    "stop_s": 7.5,
+    "distance_m": 12.403687148668665,
+    "final_v": 0.0008492818206513114,
+    "last_elapsed": 7.5,
+    "elapsed_command_to_stop_s": 7.55
+  },
+  {
+    "trial": "stock_r3",
+    "mode": "stock",
+    "physics": {
+      "mass_kg": 12000.0,
+      "drag_coefficient": 0.30000001192092896,
+      "center_of_mass": [
+        0.5999999642372131,
+        0.0,
+        -0.25
+      ],
+      "drag_damping_zero_throttle_clutch_engaged": 2.0,
+      "drag_damping_zero_throttle_clutch_disengaged": 0.3499999940395355,
+      "wheels": [
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 0.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 0.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 900.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 900.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        }
+      ],
+      "automatic_gearbox": true,
+      "engine_moi": 1.0,
+      "max_rpm": 6300.0
+    },
+    "n_post_steps": 151,
+    "v_before_command_mps": 3.212071645265537,
+    "v_first_readback_mps": 3.2100243594430347,
+    "initial_x_m": 564.013916015625,
+    "position_error_m": 0.0006725805290685007,
+    "gear": 1,
+    "start_readback": 47335,
+    "stop_s": 7.5,
+    "distance_m": 12.403687148668665,
+    "final_v": 0.0008492818206513114,
+    "last_elapsed": 7.5,
+    "elapsed_command_to_stop_s": 7.55
+  },
+  {
+    "trial": "coast_r3",
+    "mode": "coast",
+    "physics": {
+      "mass_kg": 12000.0,
+      "drag_coefficient": 0.30000001192092896,
+      "center_of_mass": [
+        0.5999999642372131,
+        0.0,
+        -0.25
+      ],
+      "drag_damping_zero_throttle_clutch_engaged": 2.0,
+      "drag_damping_zero_throttle_clutch_disengaged": 0.3499999940395355,
+      "wheels": [
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 0.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 0.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 900.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 900.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        }
+      ],
+      "automatic_gearbox": true,
+      "engine_moi": 1.0,
+      "max_rpm": 6300.0
+    },
+    "n_post_steps": 734,
+    "v_before_command_mps": 3.212071645265537,
+    "v_first_readback_mps": 3.2117898514552574,
+    "initial_x_m": 564.013916015625,
+    "position_error_m": 0.0006725805290685007,
+    "gear": 1,
+    "start_readback": 47759,
+    "stop_s": 36.65,
+    "distance_m": 43.49386794889539,
+    "final_v": 0.19911474452846686,
+    "last_elapsed": 36.65,
+    "elapsed_command_to_stop_s": 36.7
+  },
+  {
+    "trial": "torque4_r3",
+    "mode": "torque4",
+    "physics": {
+      "mass_kg": 12000.0,
+      "drag_coefficient": 0.30000001192092896,
+      "center_of_mass": [
+        0.5999999642372131,
+        0.0,
+        -0.25
+      ],
+      "drag_damping_zero_throttle_clutch_engaged": 2.0,
+      "drag_damping_zero_throttle_clutch_disengaged": 0.3499999940395355,
+      "wheels": [
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 1800.0,
+          "handbrake_torque_nm": 0.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 1800.0,
+          "handbrake_torque_nm": 0.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 1800.0,
+          "handbrake_torque_nm": 900.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 1800.0,
+          "handbrake_torque_nm": 900.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        }
+      ],
+      "automatic_gearbox": true,
+      "engine_moi": 1.0,
+      "max_rpm": 6300.0
+    },
+    "n_post_steps": 46,
+    "v_before_command_mps": 3.212071645265537,
+    "v_first_readback_mps": 3.2047984556162485,
+    "initial_x_m": 564.013916015625,
+    "position_error_m": 0.0006725805290685007,
+    "gear": 1,
+    "start_readback": 48766,
+    "stop_s": 2.25,
+    "distance_m": 4.225952342814167,
+    "final_v": 0.19641693945650257,
+    "last_elapsed": 2.25,
+    "elapsed_command_to_stop_s": 2.3
+  },
+  {
+    "trial": "stock_sham_r3",
+    "mode": "stock_sham",
+    "physics": {
+      "mass_kg": 12000.0,
+      "drag_coefficient": 0.30000001192092896,
+      "center_of_mass": [
+        0.5999999642372131,
+        0.0,
+        -0.25
+      ],
+      "drag_damping_zero_throttle_clutch_engaged": 2.0,
+      "drag_damping_zero_throttle_clutch_disengaged": 0.3499999940395355,
+      "wheels": [
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 0.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 0.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 900.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        },
+        {
+          "radius_cm": 54.400001525878906,
+          "brake_torque_nm": 450.0,
+          "handbrake_torque_nm": 900.0,
+          "tire_friction": 3.5,
+          "damping_rate": 0.25
+        }
+      ],
+      "automatic_gearbox": true,
+      "engine_moi": 1.0,
+      "max_rpm": 6300.0
+    },
+    "n_post_steps": 151,
+    "v_before_command_mps": 3.212071645265537,
+    "v_first_readback_mps": 3.2100243594430347,
+    "initial_x_m": 564.013916015625,
+    "position_error_m": 0.0006725805290685007,
+    "gear": 1,
+    "start_readback": 49085,
+    "stop_s": 7.5,
+    "distance_m": 12.403687148668665,
+    "final_v": 0.0008492818206513114,
+    "last_elapsed": 7.5,
+    "elapsed_command_to_stop_s": 7.55
+  }
+]
