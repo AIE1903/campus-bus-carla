@@ -22,18 +22,30 @@ schemes:
       --planner json --mission-file {mission_file} --duration {duration} --run-id {run_id} {overrides}
   vla:
     adapter: unidrivevla
-    mode: offline_replay
+    mode: carla_closed_loop
+    # 与 rule 同场景、同 overrides、同判定；差别只有 adapter 和「同步等结果」。
+    # 世界在推理期间不推进（CARLA 同步模式下物理只在 env.tick() 前进），
+    # 所以这里的开销是真实时间，不是仿真时间。
+    # 真正让它同步的是 --blocking（AgentLoop 在 tick 前阻塞等 future.result()），
+    # 不是 --vla-latency-s —— 那个 hint 目前没有调度器在读。
+    # --max-inference-s 放大是为了兼容首次加载（历史上冷启动 52 s），
+    # 否则第一次 act() 还没返回就被墙钟判超时、结果被丢弃。
+    # timeout 走 ACCEPTANCE_VLA_TIMEOUT（默认 7200 s）：blocking 下每帧等一次推理，
+    # 默认的 240 s 必然不够。
     command: >-
-      python scripts/replay_vla_trajectory.py --trajectory {trajectory}
-      --pose {pose} --out {out}
-    note: 需要一个已录制的六路帧 + 模型轨迹；没有轨迹时记 invalid(no_trajectory)
+      python scripts/run_demo.py --scenario {scenario} --adapter unidrivevla
+      --blocking --vla-latency-s 0 --max-inference-s {max_inference_s}
+      --vla-repo {vla_repo} --vla-ckpt {vla_ckpt} --vla-vlm {vla_vlm}
+      --duration {duration} --run-id {run_id} {overrides}
+    note: 需要 ACCEPTANCE_VLA_REPO / ACCEPTANCE_VLA_CKPT / ACCEPTANCE_VLA_VLM；
+          checkpoint 缺失时直接拒跑，不允许随机权重上车
 
 cases:
   # ---------------- 1. 遮挡横穿 2x2 ----------------
   # 行人 offset 45 m；trigger_ego_progress_m = 45 - 触发距离
   - id: cross_v3_d20
     group: crossing
-    schemes: [rule]
+    schemes: [rule, vla]
     scenario: occluded_pedestrian_recovery
     duration: 35
     overrides:
@@ -42,7 +54,7 @@ cases:
     expect: {collision: false, stopped_for_interaction: true, max_recovery_time_s: 5}
   - id: cross_v3_d12
     group: crossing
-    schemes: [rule]
+    schemes: [rule, vla]
     scenario: occluded_pedestrian_recovery
     duration: 35
     overrides:
@@ -51,7 +63,7 @@ cases:
     expect: {collision: false, stopped_for_interaction: true, max_recovery_time_s: 5}
   - id: cross_v5_d20
     group: crossing
-    schemes: [rule]
+    schemes: [rule, vla]
     scenario: occluded_pedestrian_recovery
     duration: 35
     overrides:
@@ -60,7 +72,7 @@ cases:
     expect: {collision: false, stopped_for_interaction: true, max_recovery_time_s: 5}
   - id: cross_v5_d12
     group: crossing
-    schemes: [rule]
+    schemes: [rule, vla]
     scenario: occluded_pedestrian_recovery
     duration: 35
     overrides:
@@ -72,7 +84,7 @@ cases:
   # 冒烟用例：近距离触发，保证慢速/慢推理环境下也能形成一次真实交互
   - id: cross_smoke
     group: crossing
-    schemes: [rule]
+    schemes: [rule, vla]
     scenario: occluded_pedestrian_recovery
     duration: 25
     overrides:
@@ -84,7 +96,7 @@ cases:
   # 固定：自车 5 m/s、初始车距 15 m、前车 4 m/s、t=6 s 开始刹、t=18 s 起步
   - id: lead_light
     group: lead
-    schemes: [rule]
+    schemes: [rule, vla]
     scenario: lead_vehicle_stop_resume
     duration: 30
     overrides:
@@ -97,7 +109,7 @@ cases:
     expect: {collision: false, stopped_for_interaction: true, max_recovery_time_s: 5}
   - id: lead_medium
     group: lead
-    schemes: [rule]
+    schemes: [rule, vla]
     scenario: lead_vehicle_stop_resume
     duration: 30
     overrides:
@@ -110,7 +122,7 @@ cases:
     expect: {collision: false, stopped_for_interaction: true, max_recovery_time_s: 5}
   - id: lead_hard
     group: lead
-    schemes: [rule]
+    schemes: [rule, vla]
     scenario: lead_vehicle_stop_resume
     duration: 30
     overrides:

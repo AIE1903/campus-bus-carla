@@ -42,6 +42,9 @@ FIELDS = [
     "trigger_speed_mps", "lead_peak_decel_mps2", "ego_peak_decel_mps2",
     "brake_distance_m", "stop_gap_m", "jerk_p95_mps3",
     "frames", "sim_duration_s", "run_id", "notes",
+    # blocking + 大模型专用：没有这两列时，「模型一次没跑」会被误读成
+    # 「车停着没遇到」（no_encounter）。vla_calls == 0 必须判 invalid。
+    "vla_calls", "adapter_errors",
 ]
 
 
@@ -148,6 +151,27 @@ def build_command(case: Dict[str, Any], scheme: str, cfg: Dict[str, Any],
                 "--planner", "json", "--mission-file", str(plan),
                 "--duration", str(case["duration"]), "--run-id", run_id,
                 "--port", str(port)] + overrides
+    if scheme == "vla":
+        # 与 rule 唯一的结构差别：adapter 换成真模型，且 tick 前阻塞等推理
+        # （--blocking）。世界在推理期间不推进，所以开销是真实时间不是仿真时间。
+        # --vla-latency-s 0 让调度退化成同步；--max-inference-s 默认放大，
+        # 否则首次加载（历史冷启动 52 s）会被立刻判超时。
+        repo = os.environ.get("ACCEPTANCE_VLA_REPO", "")
+        ckpt = os.environ.get("ACCEPTANCE_VLA_CKPT", "")
+        vlm = os.environ.get("ACCEPTANCE_VLA_VLM", "")
+        if not repo or not ckpt:
+            return None
+        extra = ["--vla-repo", repo, "--vla-ckpt", ckpt]
+        if vlm:
+            extra += ["--vla-vlm", vlm]
+        return [python, str(ROOT / "scripts/run_demo.py"),
+                "--scenario", case["scenario"], "--adapter", "unidrivevla",
+                "--blocking", "--vla-latency-s", "0",
+                "--max-inference-s",
+                os.environ.get("ACCEPTANCE_VLA_MAX_INFERENCE_S", "600"),
+                ] + extra + [
+                "--duration", str(case["duration"]), "--run-id", run_id,
+                "--port", str(port)] + overrides
     return None
 
 
@@ -163,10 +187,6 @@ def run_case(case: Dict[str, Any], scheme: str, cfg: Dict[str, Any],
         return row
     if scheme not in (case.get("schemes") or ["rule"]):
         row.update({"status": "skipped", "reason": "scheme_not_applicable"})
-        return row
-    if scheme == "vla":
-        row.update({"status": "invalid", "reason": "offline_only_no_trajectory",
-                    "notes": "VLA 只做离线回放；本用例没有录制轨迹"})
         return row
 
     command = build_command(case, scheme, cfg, run_id, port, out_dir)
@@ -210,7 +230,15 @@ def run_case(case: Dict[str, Any], scheme: str, cfg: Dict[str, Any],
         "jerk_p95_mps3": metrics.get("jerk_p95_mps3", ""),
         "frames": summary.get("frames", metrics.get("frames", "")),
         "sim_duration_s": metrics.get("sim_duration_s", summary.get("duration_s", "")),
+        "vla_calls": summary.get("vla_calls", ""),
+        "adapter_errors": summary.get("adapter_errors", ""),
     })
+
+    # blocking 模式下的硬门槛：一次推理都没成功，这趟不能算有效实验。
+    if summary.get("vla_calls") is not None and int(summary.get("vla_calls") or 0) == 0:
+        row.update({"status": "invalid", "reason": "vla_never_ran",
+                    "notes": "summary.vla_calls == 0：适配器一次都没产出动作"})
+        return row
 
     group = case.get("group")
     if group == "crossing":
@@ -293,7 +321,13 @@ def main() -> int:
     rows = []
     for case in cases:
         for scheme in (args.scheme or case.get("schemes") or ["rule"]):
-            rows.append(run_case(case, scheme, cfg, args.port, args.out, args.timeout))
+            timeout = args.timeout
+            if scheme == "vla":
+                # blocking 模式下每 tick 都要等一次推理。35 s 场景 = 700 帧，
+                # 按 0.9 s/次就是 630 s，默认 240 s 会把子进程直接杀掉、
+                # 连 log 都不留（invalid(timeout)）。给个能覆盖全线的大预算。
+                timeout = float(os.environ.get("ACCEPTANCE_VLA_TIMEOUT", "7200"))
+            rows.append(run_case(case, scheme, cfg, args.port, args.out, timeout))
     write_reports(rows, args.out)
     return 0
 

@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
+# Py3.9/3.10 里 concurrent.futures.TimeoutError 与内建 TimeoutError 不是同一个类，
+# 用内建那个 except 接不住 future.result(timeout=...) 抛的异常。
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
@@ -58,9 +61,13 @@ class AgentLoop:
         on_tick: Optional[Callable[[float], None]] = None,
         initial_action: Optional[Action] = None,
         control_override: Optional[Callable[[], Optional[ControlOverride]]] = None,
+        blocking: bool = False,
+        blocking_timeout_s: float = 600.0,
     ) -> None:
         if max_inference_s <= 0.0 or max_observation_age_s <= 0.0:
             raise ValueError("推理超时和观测有效期必须为正数")
+        if blocking_timeout_s <= 0.0:
+            raise ValueError("同步等待上限必须为正数")
         self.env = env
         self.adapter = adapter
         self.instruction = instruction
@@ -73,6 +80,12 @@ class AgentLoop:
         self.initial_action = initial_action
         #: 每个控制帧和采用异步结果前调用；返回非空时强制覆盖旧动作。
         self.control_override = control_override
+        #: 同步模式：每次 tick 前阻塞等推理完成，让「世界暂停」直到结果出来。
+        #: CARLA 同步模式下物理只在 ``env.tick()`` 前进，所以等推理的代价是**真实时间**，
+        #: 不是仿真时间 —— 行为等价于零延迟，只是整趟跑得慢。
+        self.blocking = bool(blocking)
+        #: 单次阻塞等待的上限。超时按推理失败处理（抛 TimeoutError），不静默降级。
+        self.blocking_timeout_s = float(blocking_timeout_s)
         self._inference_seq = 0
 
     def _safe_act(self, obs: Observation) -> InferenceResult:
@@ -142,6 +155,17 @@ class AgentLoop:
         ego_state = getattr(result, "ego_state", None)
         if ego_state is not None:
             extra["ego_state"] = ego_state
+        # UniDriveVLA 这类六路模型要的是 extra['multi_camera']，不是单帧 frame。
+        # 未启用 bev_rig 的环境（mock / yolo_rule）没有六路，直接跳过；
+        # 相机是 5 Hz，前几个 tick 可能还没凑齐六路，凑不齐就不塞，
+        # 让适配器按「没有六路图像」停车，比塞半套图让它静默跑偏安全。
+        if getattr(self.env, "_bev_cameras", None):
+            try:
+                multi = self.env.multi_camera_frame()
+            except Exception:
+                multi = None
+            if multi is not None and getattr(multi, "complete", True):
+                extra["multi_camera"] = multi
         return Observation(
             timestamp=result.timestamp,
             frame=result.frame,
@@ -244,6 +268,8 @@ class AgentLoop:
         submitted = completed = timeouts = stale = late = errors = watchdog_frames = 0
         stale_action_expiries = 0
         supervisor_frames = supervisor_discards = 0
+        blocked_waits = 0
+        blocked_seconds = 0.0
 
         pool = ThreadPoolExecutor(max_workers=1)
         future: Optional[Future] = None
@@ -313,6 +339,34 @@ class AgentLoop:
                     watchdog_frames += 1
                 if applied_context["action_source"] == "mission_supervisor":
                     supervisor_frames += 1
+
+                # 同步等结果：世界暂停，等这一次推理算完再推进物理。
+                # 注意语义边界：结果采纳发生在 tick **之后**，所以每步仍然用
+                # 上一次推理的动作 —— 固定慢一个控制周期（20 Hz 下 50 ms），
+                # 不是零延迟。相对异步模式（可能落后数帧）是量级改善，
+                # 报告里要按「固定一拍」写，不能写成无延迟。
+                if (self.blocking and future is not None and handle is not None
+                        and not future.done()
+                        and not handle.timed_out and not handle.overridden):
+                    _wait_start = time.monotonic()
+                    try:
+                        future.result(timeout=self.blocking_timeout_s)
+                    except FutureTimeoutError:
+                        self._record_event(
+                            "blocking_wait_timeout",
+                            timestamp=self.env.world_time,
+                            inference_id=handle.inference_id,
+                            observation_id=handle.observation_id,
+                            timeout_s=self.blocking_timeout_s,
+                        )
+                        raise RuntimeError(
+                            "同步等待超过 %.1f s，推理仍未返回（inference=%s）。"
+                            "这是 blocking 模式下的硬失败——检查 GPU 与模型是否卡住，"
+                            "或把 --blocking-timeout-s 放大。" % (
+                                self.blocking_timeout_s, handle.inference_id)
+                        ) from None
+                    blocked_waits += 1
+                    blocked_seconds += time.monotonic() - _wait_start
 
                 result = self.env.tick(applied)
                 frames += 1
@@ -474,5 +528,8 @@ class AgentLoop:
             "watchdog_frames": watchdog_frames,
             "supervisor_frames": supervisor_frames,
             "supervisor_discards": supervisor_discards,
+            "blocking": self.blocking,
+            "blocking_waits": blocked_waits,
+            "blocking_seconds": round(blocked_seconds, 2),
             "progress_m": round(self.env.progress_m, 1),
         }
