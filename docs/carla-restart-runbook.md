@@ -112,6 +112,46 @@ world ok, actors: N
 
 ---
 
+## 四·五、**必须补的一步**：切到 LG600 地图（缺了整批白跑）
+
+这是本项目代价最大的一次事故，单独列一节。
+
+**症状**：重启后 `ping` 一切正常、跑批也不报错，但所有数都是假的 —— 自车被路网别住、速度掉到 0.01 m/s、`truth_collision` 连几百帧为真、场景里的行人永远触发不了（全部 `no_encounter`）。
+
+**根因**：这个 build **忽略命令行里的地图参数**。无论 `schtasks` 的 `/tr` 里写没写 `/Game/map_package/Maps/LG600/LG600`，起来的都是默认图 `undergarden/Maps/undergarden_real/undergarden_real`（`/change` 和 `delete`+`create` 两种改法都试过，都被忽略）。
+
+**唯一有效的办法是客户端主动切图**：
+
+```bat
+C:la\env310\Scripts\python.exe C:la\load_lg600.py
+```
+
+对应一行 `client.load_world("LG600")`，约 2.6 s 完成；切完之后世界留在服务端，后续所有 run 继承（`world.py` 传 `town=None` 即「用服务端当前地图」）。
+
+**怎么确认切成功了**：`show_settings.py` 的首字段必须是
+
+```
+map=map_package/Maps/LG600/LG600
+```
+
+`configs/` 里的常量是 `CAMPUS_MAP = "map_package/Maps/LG600/LG600"`。
+
+**代码侧已经改成不再依赖人的记性**：`world.py` 的 `_check_map()` 现在发现地图不对会自己 `load_world(短名)`，切不过去直接抛错，不再只打印一句 ⚠️ 就继续跑。真想在别的图上跑算法，设 `CAMPUS_ALLOW_OTHER_MAP=1` 退回旧的只告警行为。
+
+> **教训**：`⚠️ 当前地图是 undergarden_real，不是预期的 LG600` 这行字从第一个 run 就在屏幕上。它被当成排版噪声读过去了，代价是整批验收作废、外加一整夜的错误归因。**告警被当噪声，比没有告警更危险。**
+
+---
+
+## 四·六、SSH 下的小坑
+
+在 SSH 非交互会话里跑 `.bat` 时，`timeout /t N` 会报「不支持输入重新定向」，延时要用：
+
+```bat
+ping -n 4 127.0.0.1 >nul
+```
+
+---
+
 ## 五、坑一：双实例（最容易被忽略）
 
 **重复 `schtasks /run` 不会替换旧进程。**
