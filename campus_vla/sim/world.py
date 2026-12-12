@@ -241,20 +241,48 @@ class CarlaEnv:
     # ------------------------------------------------------------ 构造
 
     def _check_map(self) -> None:
-        """确认服务端在不在本项目期望的地图上。
+        """确认服务端在项目期望的地图上；不对就主动切过去，切不过去就报错。
 
-        自定义地图不能用 load_world("LG600") 加载（CARLA 只在 /Game/Carla/Maps/
-        下找短名，找不到会一直等到超时），所以地图是靠服务端启动参数指定的。
-        这里只做检查 + 提醒，不阻断——想用官方图跑算法也能跑。
+        **历史教训**：这个 build 会忽略服务端命令行里的地图参数，永远起在默认图
+        （``undergarden_real``）上。早期本方法只打印一句 ⚠️ 就继续跑，于是整批
+        验收都在错地图上完成——自车被路网别住、速度掉到 0.01 m/s、场景交互永不
+        触发，而屏幕上那行告警被当成噪声读过去，没人再回头看。**代码喊了，人不听。**
+
+        现在改成：先 ``client.load_world(短名)`` 切图，切不过去直接抛错。宁可跑不
+        起来，也不要产出看起来正常的假数据。
+
+        真想在别的图上跑算法，设 ``CAMPUS_ALLOW_OTHER_MAP=1`` 退回只告警的旧行为。
         """
+        if not EXPECTED_MAP:
+            return
         name = str(self.world.get_map().name)
-        if EXPECTED_MAP and EXPECTED_MAP not in name:
+        if EXPECTED_MAP in name:
+            return
+        if os.environ.get("CAMPUS_ALLOW_OTHER_MAP") == "1":
             print(
                 f"⚠️  当前地图是 {name}，不是预期的 {EXPECTED_MAP}。\n"
-                f"    要用校园图，请带地图路径启动服务端：\n"
-                f"    UE4Editor.exe <uproject> /Game/{EXPECTED_MAP} -game -carla-server\n"
-                f"    （不指定 --town 时会使用服务端当前地图）"
+                f"    CAMPUS_ALLOW_OTHER_MAP=1 已设，按只告警处理（结果不可用于正式评估）。"
             )
+            return
+        # 自定义图的短名同样能被 load_world 认出来（实测 LG600 2.6 s 完成）：
+        # 早先注释里「只能用服务端启动参数指定」的说法已被证伪。
+        short = EXPECTED_MAP.rsplit("/", 1)[-1]
+        print(f"⚠️  当前地图是 {name}，不是预期的 {EXPECTED_MAP}；尝试 load_world({short!r})…",
+              flush=True)
+        try:
+            self.world = self.client.load_world(short)
+        except RuntimeError as exc:
+            raise RuntimeError(
+                f"地图不对且无法自动切换：服务端在 {name}，期望 {EXPECTED_MAP}，"
+                f"load_world({short!r}) 失败：{exc}"
+            ) from exc
+        name = str(self.world.get_map().name)
+        if EXPECTED_MAP not in name:
+            raise RuntimeError(
+                f"地图不对且无法自动切换：load_world({short!r}) 之后仍在 {name}，"
+                f"期望 {EXPECTED_MAP}"
+            )
+        print(f"✅ 已切到 {name}", flush=True)
 
     def _apply_settings(self, render: bool) -> None:
         settings = self.world.get_settings()
