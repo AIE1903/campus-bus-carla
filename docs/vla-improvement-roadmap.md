@@ -237,31 +237,17 @@ def _extrinsic(spec) -> np.ndarray:
 
 ---
 
-## 改进 3 · 导航命令跟路线走（约 1.5 小时）
+## 改进 3 · 导航命令跟路线走（**核实后发现前提不成立，已作废**）
 
-**为什么**：`gt_ego_fut_cmd` 现在恒为 `GO_STRAIGHT`（index 2）。但下园路线是有弯的，模型拿不到转向意图就会一直按直行生成轨迹。
+> **❌ 12-12 深夜核实：这条的前提是错的，不要做。** 原来的判断是「下园固定路线是有弯的」，写这份路线时是**推测，没核实**。查过之后：
 
-### 改哪里
+- `sim/world.py:578` 的 `progress_m` 注释写得很直白：*「沿起始朝向走过的距离（米）。**弯道上不适用，本项目是直道。**」*
+- 八条验收用的两个场景文件（`scenarios/occluded_pedestrian_recovery.yaml`、`lead_vehicle_stop_resume.yaml`）**没有航点序列**。它们只给 `route_length_m: 80/85` 一个标量长度，目标物体用 `offset_m` / `lateral_m` 摆在车正前方或侧方。ego 就是沿 spawn 朝向直行。
+- 仓库里没有 `GlobalRoutePlanner`，也没有被闭环用起来的路线库（`traj/routes.py` 存在，但 `AgentLoop` 不持有它，也不在 `extra` 里传）。
 
-`UniDriveVLAAdapter` 里已经从 `obs.extra` 拿得到 `route_progress_m` 和 `ego_state`（yaw）。用路线库（`GlobalRoutePlanner`）取前方 20–30 m 处的航向，与当前 yaw 做差：
+**所以在当前这八条用例里，`gt_ego_fut_cmd` 写死「直行」是正确行为，不是缺陷。** 按原计划去接路线航向，等于是为一个不存在的问题改代码——而且会引入新的风险（命令抖动）。
 
-```python
-delta = wrap_to_pi(future_yaw - current_yaw)
-if abs(delta) < radians(15):
-    cmd = GO_STRAIGHT          # index 2
-elif delta > 0:
-    cmd = TURN_LEFT            # index 0
-else:
-    cmd = TURN_RIGHT           # index 1
-```
-
-再按改进 1 的方式塞进 `plan()`。
-
-**注意**：`TURN_LEFT`/`TURN_RIGHT` 在 `idx2cmd` 里的语义（左=0、右=1）与模型侧一致，别按直觉写。
-
-### 怎么验
-
-在弯道路段看输出的轨迹点：直行时应近似直线（`|x| < 0.5 m`），左转时应向一侧连续偏。这是**不需要跑闭环**就能看的——单独调 `plan()` 打印轨迹即可。
+这条留在这里作为记录，正确的做法是：**哪天场景里真的出现弯道了，再回来做这一条**。那时需要先有：场景里的航点序列、`AgentLoop` 把路线塞进 `extra`、以及上面那段航向差判定。
 
 ---
 
