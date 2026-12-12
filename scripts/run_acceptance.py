@@ -276,6 +276,24 @@ def run_case(case: Dict[str, Any], scheme: str, cfg: Dict[str, Any],
     return row
 
 
+def collision_frames(row: Dict[str, Any]) -> int:
+    """把一行里的 ``collision`` 还原成碰撞帧数。
+
+    CSV 里这一列是 ``AgentLoop`` 逐帧累加的 ``int(result.collision)``，含义是
+    「碰撞传感器连续为真的帧数」（实测 83 / 81 / 95 / 45 …），既不是独立撞击
+    次数，也不是布尔量。汇总曾经用 ``in (1, "1", True)`` 过滤，真实值一个都
+    匹配不上，于是 md 的「碰撞」列恒为 0、和同一份 CSV 自相矛盾。这里按原值
+    求和，缺值/空串按 0 计，绝不把「有碰撞」静默折成 0。
+    """
+    value = row.get("collision")
+    if value is None or value == "":
+        return 0
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return 0
+
+
 def write_reports(rows: List[Dict[str, Any]], out_dir: Path) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     csv_path = out_dir / "acceptance.csv"
@@ -295,17 +313,22 @@ def write_reports(rows: List[Dict[str, Any]], out_dir: Path) -> None:
     groups: Dict[str, List[Dict[str, Any]]] = {}
     for row in rows:
         groups.setdefault(row["group"], []).append(row)
-    lines = ["# 验收汇总", "", "| 组 | 尝试 | 有效 | 无效 | 未遇到 | 完成 | 碰撞 |", "|---|---|---|---|---|---|---|"]
+    lines = ["# 验收汇总", "",
+             "| 组 | 尝试 | 有效 | 无效 | 未遇到 | 完成 | 碰撞帧数 |",
+             "|---|---|---|---|---|---|---|"]
     for group, items in groups.items():
         attempts = len(items)
         valid = sum(1 for r in items if r["status"] == "valid")
         invalid = sum(1 for r in items if r["status"] == "invalid")
         no_enc = sum(1 for r in items if r["status"] == "no_encounter")
         completed = sum(1 for r in items if r.get("stopped_for_interaction") in (True, "True"))
-        collisions = sum(1 for r in items if r.get("collision") in (1, "1", True))
+        collisions = sum(collision_frames(r) for r in items)
         lines.append("| %s | %d | %d | %d | %d | %d | %d |" %
                      (group, attempts, valid, invalid, no_enc, completed, collisions))
-    lines += ["", "CSV：`acceptance.csv`（每次运行一行，含计算口径与 invalid 原因）", ""]
+    lines += ["",
+              "碰撞帧数 = 该组各 run 的 `collision` 列原值之和，"
+              "即「碰撞传感器为真的帧数」，不是独立撞击次数；与 `acceptance.csv` 同口径。",
+              "CSV：`acceptance.csv`（每次运行一行，含计算口径与 invalid 原因）", ""]
     (out_dir / "acceptance.md").write_text("\n".join(lines), encoding="utf-8")
     print(csv_path)
 
