@@ -59,6 +59,40 @@ ROLE_TARGET = "carla_vla_target"
 #: 交给 Traffic Manager 的背景交通（traffic.py 用）
 ROLE_TRAFFIC = "carla_vla_traffic"
 
+#: CARLA 的物理子步默认上限（秒）；服务端默认 max_substeps 也是 10
+DEFAULT_SUBSTEP_DT_S = 0.01
+
+
+def fit_substepping(settings: Any, delta_s: float) -> bool:
+    """把 ``max_substeps`` 拉到能容下 ``delta_s``，让同步模式的时间步长合规。
+
+    CARLA 要求 ``fixed_delta_seconds <= max_substep_delta_time * max_substeps``。
+    默认是 ``0.01 * 10 = 0.1 s``，而 ``--fps 5`` 对应 ``delta_s = 0.2 s``，
+    直接越界。越界后服务端会打印
+
+        WARNING: synchronous mode and substepping are enabled but the values
+        for the simulation are not valid. ... the time deltas are not guaranteed
+
+    并要求调用方自负其责；实测这会让一次 tick 的耗时变得不可预期。
+
+    这里只抬高 ``max_substeps``，不改细粒度子步长 —— 放大 ``max_substep_delta_time``
+    也能让乘积合规，但那等于降低物理精度，属于用正确性换合规。
+
+    返回是否真的改了 ``max_substeps``（服务端没开 substepping 时通常不改）。
+    """
+    if not getattr(settings, "substepping", False):
+        return False
+    max_dt = float(getattr(settings, "max_substep_delta_time", 0.0) or 0.0)
+    if max_dt <= 0.0:
+        max_dt = DEFAULT_SUBSTEP_DT_S
+    needed = int(math.ceil(float(delta_s) / max_dt - 1e-9))
+    current = int(getattr(settings, "max_substeps", 0) or 0)
+    if needed <= current:
+        return False
+    settings.max_substep_delta_time = max_dt
+    settings.max_substeps = needed
+    return True
+
 
 @dataclass
 class TickResult:
@@ -180,6 +214,7 @@ class CarlaEnv:
         settings = self.world.get_settings()
         settings.synchronous_mode = True
         settings.fixed_delta_seconds = self.delta_s
+        fit_substepping(settings, self.delta_s)
         # 集群上跑批时关掉渲染可以显著提速；相机数据仍然会出
         settings.no_rendering_mode = not render
         self.world.apply_settings(settings)
