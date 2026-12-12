@@ -2,6 +2,33 @@
 
 > 本文件对应 DL4 交付里 A 位（仿真 / 资产 / VLA）的部分。数据来自 `scripts/run_acceptance.py --scheme vla` 的实机跑批，跑不出来的项按 `invalid` 记录，没有估算值。
 
+## 交付信息
+
+| 项 | 值 |
+|---|---|
+| 分支 | `feat/vla-closed-loop-blocking` |
+| HEAD | `02bef05` |
+| 基线 | `main@cb3af1a`（2026-12-07） |
+| PR | **#33**（draft） |
+| 提交 | `740536f`（闭环接入）、`b547767`（性能）、`02bef05`（本报告） |
+
+**与 PR #32 的重叠**：两者都改 `campus_vla/sim/world.py` 的取帧语义。本 PR 只加了 `--carla-timeout` 与 `--fps` 两个 env 通道，没有动 `world.py` 的取帧逻辑；若 #32 先合，需要重新核对它的 `wait_for_front_rgb` 与本 PR 的 `--fps` 是否互相抵消（前者每仿真步出图，后者降低控制频率，方向相反）。
+
+**全套环境变量**：
+
+```
+ACCEPTANCE_PYTHON           = C:\vla\env310\Scripts\python.exe
+ACCEPTANCE_VLA_REPO         = C:\vla\unidrivevla
+ACCEPTANCE_VLA_CKPT         = C:\vla\ckpt\UniDriveVLA_Stage3_Bench2drive_2B.pt
+ACCEPTANCE_VLA_VLM          = C:\vla\models\Qwen3-VL-2B-Instruct
+ACCEPTANCE_VLA_PLAN_EVERY_N = 5      # 每 5 个控制步跑一次模型
+ACCEPTANCE_VLA_FPS          = 5      # 相机 5 Hz，控制也 5 Hz
+ACCEPTANCE_VLA_TIMEOUT      = 7200
+ACCEPTANCE_VLA_CARLA_TIMEOUT = 180
+```
+
+> `env310` 是同时装了 carla + CUDA torch + mmcv + mmdet 的那套（Py3.10.22、torch 2.8.0+cu128、mmcv 1.7.2、mmdet 2.28.2）。`C:\carla\env312` 只有 CPU 版 torch 且没有 mmcv，跑不了 VLA。
+
 ## 一、项目目标
 
 在下园的固定路线上，用三种决策方式（YOLO+规则、VLM 任务规划、UniDriveVLA 轨迹模型）分别驾驶校巴完成同一组验收用例，比较它们在同一套场景、同一组指标下的表现。
