@@ -152,40 +152,41 @@ schtasks /run /tn CarlaHeadless
 
 顺带排除的还有资源耗尽：两个实例同时存在时显存也只有 361 MiB，系统日志里**没有** TDR（`nvlddmkm` 4101），只有 12-11 的 Kernel-Power 睡眠/唤醒记录。进程活着、端口在听、几乎不占显存 —— 那不是被挤爆，是当时渲染本来就没在出力。
 
-### 5.2 两个候选：子步配置越界、`-RenderOffScreen` 本身
+### 5.2 真正的根因：`fixed_delta_seconds = 0.2 s`（fps 5）
 
-崩溃前 stderr 的第一行就是答案：
+崩溃前 stderr 里的子步 WARNING 一度把我们带偏，但它只是同一条 config 里的伴生噪声。**决定性的对照实验**是下面这四组，只动 `--fps`：
+
+| 配置 | `delta_s` | 子步约束 | 结果 |
+|---|---|---|---|
+| mock @ fps 5，子步 (10, 0.01) | 0.2 | 乘积 0.1 ✗ | 冻在第 5–6 帧 |
+| mock @ fps 5，子步 (20, 0.01) | 0.2 | 乘积 ✓，范围 [1,16] ✗ | 冻在第 6 帧 |
+| mock @ fps 5，子步 (16, 0.0125) | 0.2 | **两条全 ✓** | **还是冻在第 6 帧** |
+| mock @ fps 10，子步 (20, 0.01) | 0.1 | 范围 ✗ | **350 tick 全过** |
+
+后两行说明子步约束**既非充分也非必要**。真正的分界是 `delta_s` 是 0.2 s 还是 0.1 s：fps 5 下每 tick 墙钟 ≈0.67 s，fps 10 下 ≈0.016 s —— **慢 40 倍然后卡死**。
+
+判定门槛要「有物理体」：裸 tick 探针（空世界、不 spawn）40 次全过，而 mock（没有任何相机需求）照样冻 —— 进退化分支的是**物理推进**，不是渲染。
+
+**结论与对策**
+
+- 验收默认改成 `fps 10` + `plan-every 40`（规划间隔仍是 4 仿真秒，与旧口径等价）；
+- `-RenderOffScreen` 无头渲染**清白**：上面 fps 10 那组就是在无头模式下跑通的；
+- `fit_substepping()` 保留，但定位是**消警告**、顺带把服务端默认的越界值 `max_substeps=20` 压回合法区间 —— 它不是根因，别写错；
+- 撞过这个坑的人记住一条：**看到「跑几个 tick 就卡死、ping 却正常」，先查 `fixed_delta_seconds`。**
+
+### 5.3 另一个独立的坑：spawn 落点被判碰撞
 
 ```
-WARNING: synchronous mode and substepping are enabled but the values for the
-simulation are not valid. The values should fulfil
-fixed_delta_seconds <= max_substep_delta_time * max_substeps.
-Be very careful about that, the time deltas are not guaranteed.
+RuntimeError: Spawn failed because of collision at spawn position
 ```
 
-对账很容易：验收用 `--fps 5` → `fixed_delta_seconds = 0.2 s`；服务端默认 `max_substep_delta_time(0.01) * max_substeps(10) = 0.1 s`。**0.2 > 0.1，越界两倍。** CARLA 只警告一句就继续跑，物理时间步长不再保证 —— 表现就是「跑几个 tick 之后某一次 tick 卡死」，而且卡在读 `bounding_box` 这种最基础的属性上，因为出问题的是仿真时钟，不是模型也不是相机。
+概率性出现（同一条 case 有时能跑、有时不能），即使世界里只有 spectator。原因是 `_settle()` 之后自车位姿仍会轻微抖动，`offset_m` 那个落点偶尔压到路缘或建筑。现在的做法是沿前向/垂直小步试探（纵向 ≤3 m、垂直 ≤1.5 m）后再报错，成功时会打印：
 
-这也解释了为什么它是概率性的：v3 那批八条里 2 条同样崩在同一处，成功率 6/8。
+```
+⚠️  spawn 落点碰撞，偏移 (+1.5, +0.5) m 后成功
+```
 
-**修复**（`campus_vla/sim/world.py` 的 `fit_substepping()`）：把 `max_substeps` 抬到 `ceil(delta_s / max_substep_delta_time)`（fps 5 时 10 → 20）。只改子步**数量**、不动子步**时长**，不用降低物理精度去换合规。
-
-**判据**：修好之后那条 WARNING 应该消失 —— 这是比「跑完没崩」更快的验证信号。
-
-### 5.3 另一条候选：`-RenderOffScreen` 本身（尚未定论）
-
-上一条的子步越界确实存在，但它**未必是崩溃的全部原因**。两个关键对照：
-
-| 对照 | 结果 | 说明 |
-|---|---|---|
-| `--adapter mock`（无权重、不吃显存） | 同样在第 5–6 帧冻结 | 我们自己的任何代码都无法解释，排除新改动 |
-| 裸 CARLA tick 探针（空世界，只 tick，不 spawn） | 40 次全过，一次没卡 | 服务端本身能 tick |
-| v3 那批（窗口模式 CARLA） | 6/8 valid | 同一份 fps 5 配置 |
-
-两个对照的交集是「**有物理体 + 有渲染**」；而 v3 与现在的唯一差别是 CARLA 从窗口模式换成了 `-RenderOffScreen`。所以 `-RenderOffScreen` 是同等量级、甚至更可能的候选。
-
-**待办**：`tscon` 之后会话已恢复 Active，窗口模式具备启动条件。用窗口模式（去掉 `-RenderOffScreen`）+ `--adapter mock` 复验一次即可定性 —— mock 不加载权重，是最便宜的判据。
-
-> 状态标注：本节结论**未定**。定论出来后请删掉这段标注并把结论写实。
+看到这行就说明场景落点被占了 —— 归类时和「CARLA 掉线」分开，它不是仿真器问题。
 
 ---
 
