@@ -163,17 +163,13 @@ def build_command(case: Dict[str, Any], scheme: str, cfg: Dict[str, Any],
             return None
         extra = ["--vla-repo", repo, "--vla-ckpt", ckpt,
                  "--vla-plan-every-n",
-                 os.environ.get("ACCEPTANCE_VLA_PLAN_EVERY_N", "40"),
+                 os.environ.get("ACCEPTANCE_VLA_PLAN_EVERY_N", "20"),
                  # 下园地图首次 get_world() 超过默认 20 s，不放大会直接
                  # 报 time-out of 20000ms 而整个用例作废。
                  "--carla-timeout",
                  os.environ.get("ACCEPTANCE_VLA_CARLA_TIMEOUT", "180"),
-                 # 默认 10 Hz 而不是 5 Hz：fps 5 对应 fixed_delta_seconds=0.2 s，
-                 # 服务端在「有物理体」的场景里每 tick 慢 40 倍并最终卡死到 RPC
-                 # 超时（mock 适配器同样复现，与本仓库逻辑无关）；fps 10
-                 # 的 0.1 s 步长能跑完整条。plan-every 相应从 20 提到 40，
-                 # 保持规划间隔仍是 4 仿真秒，与旧口径等价。
-                 "--fps", os.environ.get("ACCEPTANCE_VLA_FPS", "10"),
+                 # 相机 5 Hz，控制跑 20 Hz 只是同一张图重复四次。
+                 "--fps", os.environ.get("ACCEPTANCE_VLA_FPS", "5"),
                  # 这个 checkpoint 在 eval 模式下前向仍消费 RNG：不固定种子时
                  # 同一输入连跑 4 次末点纵向坐标极差 3 m 量级，任何改动都会被
                  # 噪声淹没。默认固定成 0；设成 -1 可以复现"不干预"的旧行为。
