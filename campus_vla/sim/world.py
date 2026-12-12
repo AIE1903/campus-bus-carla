@@ -64,6 +64,38 @@ DEFAULT_SUBSTEP_DT_S = 0.01
 #: CARLA 硬限制的物理子步数上界，越界服务端会拒绝接受
 MAX_SUBSTEPS_LIMIT = 16
 
+#: spawn 落点被判碰撞时依次试探的偏移（纵向, 垂直），单位米
+SPAWN_NUDGES = ((0.0, 0.0), (0.0, 0.5), (1.5, 0.5), (-1.5, 0.5),
+                (3.0, 0.5), (-3.0, 0.5), (0.0, 1.5))
+
+
+def spawn_with_nudges(world: Any, carla: Any, blueprint: Any, location: Any,
+                      rotation: Any, forward: Any,
+                      nudges: "tuple[tuple[float, float], ...]" = SPAWN_NUDGES) -> Any:
+    """``spawn_actor`` 在落点被判碰撞时沿前向/垂直小步试探。
+
+    ``_settle()`` 之后自车位姿仍会轻微抖动，``offset_m`` 那个落点偶尔会压到
+    路缘或建筑，抛 ``RuntimeError: Spawn failed because of collision at spawn
+    position``。它是概率性的 —— 同一条 case 有时能跑、有时不能，靠重启 CARLA
+    硬躲不划算，所以这里按小偏移重试，成功即返回。
+
+    偏移量刻意取得小（≤3 m 纵向、≤1.5 m 垂直），避免把场景几何改到另一件事。
+    """
+    for dy, dz in nudges:
+        loc = carla.Location(x=location.x + forward.x * dy,
+                             y=location.y + forward.y * dy,
+                             z=location.z + dz)
+        transform = carla.Transform(loc, rotation) if rotation is not None else carla.Transform(loc)
+        actor = world.try_spawn_actor(blueprint, transform)
+        if actor is not None:
+            if (dy, dz) != (0.0, 0.0):
+                print("⚠️  spawn 落点碰撞，偏移 (%+.1f, %+.1f) m 后成功" % (dy, dz), flush=True)
+            return actor
+    raise RuntimeError(
+        "Spawn failed because of collision at spawn position"
+        "（已沿前向/垂直试探 %d 个偏移，全部失败）" % len(nudges)
+    )
+
 
 def fit_substepping(settings: Any, delta_s: float) -> bool:
     """让同步模式**同时**满足 CARLA 的两条约束。
@@ -805,10 +837,7 @@ class CarlaEnv:
         except RuntimeError:
             pass  # 不在路上（比如停到人行道），保持原样
 
-        spawn_transform = (
-            carla.Transform(location, rotation) if rotation is not None else carla.Transform(location)
-        )
-        actor = self.world.spawn_actor(bp, spawn_transform)
+        actor = spawn_with_nudges(self.world, carla, bp, location, rotation, fwd)
         # ★ 必须登记，否则真值距离看不到它
         self._obstacles.append(actor)
         return actor
@@ -840,7 +869,7 @@ class CarlaEnv:
         except RuntimeError:
             pass
 
-        actor = self.world.spawn_actor(walker_bp, carla.Transform(location))
+        actor = spawn_with_nudges(self.world, carla, walker_bp, location, None, fwd)
         # 行人由 scenario.py 用 set_transform 推动；保留物理会让 0.9.16 客户端
         # 在收尾阶段原生崩溃（0xC0000409），这里关掉。
         try:

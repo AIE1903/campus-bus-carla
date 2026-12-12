@@ -69,3 +69,64 @@ def test_fit_substepping_handles_zero_substep_dt():
     # 子步长退回默认 0.01 后仍然算不下 0.2 s，于是按上限 16 放宽到 0.0125
     assert settings.max_substep_delta_time == pytest.approx(0.0125)
     assert settings.max_substeps == 16
+
+
+class _Vec:
+    def __init__(self, x=0.0, y=0.0):
+        self.x = x
+        self.y = y
+
+
+class _Loc:
+    def __init__(self, x=0.0, y=0.0, z=0.0):
+        self.x, self.y, self.z = x, y, z
+
+
+class _FakeCarla:
+    Location = _Loc
+    Transform = staticmethod(lambda loc, rot=None: (loc, rot))
+
+
+class _FakeWorld:
+    """第 N 次 try_spawn_actor 之前一律返回 None，用来模拟落点碰撞。"""
+
+    def __init__(self, succeed_on=0):
+        self.succeed_on = succeed_on
+        self.calls = []
+
+    def try_spawn_actor(self, blueprint, transform):
+        self.calls.append(transform)
+        return object() if len(self.calls) > self.succeed_on else None
+
+
+def test_spawn_with_nudges_returns_actor_on_first_try():
+    from campus_vla.sim.world import spawn_with_nudges
+
+    world = _FakeWorld(succeed_on=0)
+    actor = spawn_with_nudges(world, _FakeCarla, "bp", _Loc(10, 0, 1), None, _Vec(1, 0))
+    assert actor is not None
+    assert len(world.calls) == 1
+    assert world.calls[0][0].x == 10
+
+
+def test_spawn_with_nudges_retries_along_forward_axis():
+    from campus_vla.sim.world import SPAWN_NUDGES, spawn_with_nudges
+
+    world = _FakeWorld(succeed_on=3)  # 前 3 个落点都判碰撞
+    actor = spawn_with_nudges(world, _FakeCarla, "bp", _Loc(10, 0, 1), None, _Vec(1, 0))
+    assert actor is not None
+    assert len(world.calls) == 4
+    # 第三次偏移是 (1.5, 0.5)，沿前向 +x 1.5 m、抬高 0.5 m
+    loc = world.calls[3][0]
+    assert loc.x == pytest.approx(10 + SPAWN_NUDGES[3][0])
+    assert loc.z == pytest.approx(1 + SPAWN_NUDGES[3][1])
+
+
+def test_spawn_with_nudges_raises_when_all_offsets_collide():
+    from campus_vla.sim.world import SPAWN_NUDGES, spawn_with_nudges
+
+    world = _FakeWorld(succeed_on=len(SPAWN_NUDGES))
+    with pytest.raises(RuntimeError) as excinfo:
+        spawn_with_nudges(world, _FakeCarla, "bp", _Loc(), None, _Vec(1, 0))
+    assert "collision" in str(excinfo.value)
+    assert len(world.calls) == len(SPAWN_NUDGES)
