@@ -138,25 +138,38 @@ schtasks /run /tn CarlaHeadless
 
 三步都要有：`taskkill` 杀进程，`schtasks /end` 让任务计划程序那边也把状态收回去（否则它认为任务还在跑，`/run` 可能被静默忽略），最后 `/run` 才起得来唯一一个实例。验活后 `Get-Process` 应该只剩 1 个 `CarlaUE4-Win64-Shipping.exe`，`StartTime` 是刚才 `/run` 的时刻。
 
-### 5.1 双实例不是唯一死因（重要）
+### 5.1 双实例不是死因（已验证排除）
 
-清理双实例是必要的，但**不要以为清了就不会再挂**。实测反证：
+清理双实例是必要的，但**它不是崩溃的根因**，这一点已经用控制变量验掉了：
 
-- 两个实例同时存在时，`nvidia-smi` 显示显存只占 **361 MiB / 16311 MiB**，两个进程都 `Responding=True`；
-- 系统日志里**没有** TDR（`nvlddmkm` 4101），只有 12-11 的 Kernel-Power 睡眠/唤醒记录。
+| 变量 | 结果 |
+|---|---|
+| 双实例 → 单实例，其余不变 | 同一条 case 仍然超时（`cross_v3_d20`，`bumper_location`） |
+| 单实例 + 会话 detached（显存 361 MiB） | 超时 |
+| **再用 `tscon` 把会话挂回控制台**，显存 361 → **5444 MiB** | **仍然超时** |
 
-也就是说显存并没有被两个实例撑爆。进程活着、端口在听、却几乎不占显存 —— 这个形状指向的是**渲染器的 GPU 上下文已经丢失**（离屏渲染在 RDP 断开、会话 detached 的情况下丢掉 D3D 设备），而不是资源耗尽。掉上下文之后，最基础的 RPC（比如读 ego 的 `bounding_box`）就会静默超时。
+第三行是关键：GPU 上下文确实恢复了（显存从几百 MiB 涨到 5.4 GB 说明渲染真的在跑），服务端却照样静默。所以「RDP 断开导致渲染器丢 D3D 设备」这个假设被排除，`tscon` 不是解法。
 
-**待验证的解法**：把 detached 的会话重新挂回物理控制台，让它恢复「运行中」状态，D3D 设备随之可用：
+顺带排除的还有资源耗尽：两个实例同时存在时显存也只有 361 MiB，系统日志里**没有** TDR（`nvlddmkm` 4101），只有 12-11 的 Kernel-Power 睡眠/唤醒记录。进程活着、端口在听、几乎不占显存 —— 那不是被挤爆，是当时渲染本来就没在出力。
 
-```bat
-qwinsta
-tscon 2 /dest:console
+### 5.2 真正的根因：同步模式的子步配置越界
+
+崩溃前 stderr 的第一行就是答案：
+
+```
+WARNING: synchronous mode and substepping are enabled but the values for the
+simulation are not valid. The values should fulfil
+fixed_delta_seconds <= max_substep_delta_time * max_substeps.
+Be very careful about that, the time deltas are not guaranteed.
 ```
 
-`<id>` 取自 `qwinsta` 里 `robin` 那一行的会话 ID。这条会踢掉当前 RDP 连接（会话本来就是断开的，所以没有损失），通常需要管理员权限。恢复后再重启 CARLA；如果窗口模式这时能起来，就不必依赖 `-RenderOffScreen` 了。
+对账很容易：验收用 `--fps 5` → `fixed_delta_seconds = 0.2 s`；服务端默认 `max_substep_delta_time(0.01) * max_substeps(10) = 0.1 s`。**0.2 > 0.1，越界两倍。** CARLA 只警告一句就继续跑，物理时间步长不再保证 —— 表现就是「跑几个 tick 之后某一次 tick 卡死」，而且卡在读 `bounding_box` 这种最基础的属性上，因为出问题的是仿真时钟，不是模型也不是相机。
 
-> 状态标注：`tscon` 这条在本文写作时**尚未验证**。验证结论出来后请更新本节，不要把待验证方案写成已验证。
+这也解释了为什么它是概率性的：v3 那批八条里 2 条同样崩在同一处，成功率 6/8。
+
+**修复**（`campus_vla/sim/world.py` 的 `fit_substepping()`）：把 `max_substeps` 抬到 `ceil(delta_s / max_substep_delta_time)`（fps 5 时 10 → 20）。只改子步**数量**、不动子步**时长**，不用降低物理精度去换合规。
+
+**判据**：修好之后那条 WARNING 应该消失 —— 这是比「跑完没崩」更快的验证信号。
 
 ---
 
