@@ -208,8 +208,12 @@ def run_case(case: Dict[str, Any], scheme: str, cfg: Dict[str, Any],
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     print("RUN", " ".join(command), flush=True)
     try:
+        # 显式 utf-8：子进程被注入 PYTHONIOENCODING=utf-8，父进程若按系统默认编码
+        # （中文 Windows 是 GBK）解码就会在 _readerthread 里抛 UnicodeDecodeError，
+        # 结果是子进程输出被整段丢弃、只剩下 csv 里 300 字的尾巴，排查时会误判。
         proc = subprocess.run(command, cwd=str(ROOT), env=env, capture_output=True,
-                              text=True, timeout=timeout)
+                              text=True, encoding="utf-8", errors="replace",
+                              timeout=timeout)
     except subprocess.TimeoutExpired:
         row.update({"status": "invalid", "reason": "timeout"})
         return row

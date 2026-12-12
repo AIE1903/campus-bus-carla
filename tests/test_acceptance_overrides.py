@@ -58,3 +58,17 @@ def test_scripted_lead_without_decel_keeps_old_binary_behaviour():
     assert lead._speed_at(5.9) == pytest.approx(4.0)
     assert lead._speed_at(6.1) == pytest.approx(0.0)
     assert lead._speed_at(18.1) == pytest.approx(4.0)
+
+
+def test_acceptance_runner_decodes_child_output_as_utf8():
+    """回归：子进程被注入 PYTHONIOENCODING=utf-8，父进程必须显式按 utf-8 解码。
+
+    中文 Windows 上系统默认编码是 GBK，``subprocess.run(..., text=True)`` 会用它解码，
+    遇到子进程输出的中文直接抛 UnicodeDecodeError（发生在 _readerthread 里，主流程看不到），
+    结果是整段输出被丢弃、csv 里只剩 300 字尾巴，排查时极容易误判成仿真器问题。
+    """
+    source = (ROOT / "scripts" / "run_acceptance.py").read_text(encoding="utf-8")
+    start = source.index("subprocess.run(")
+    call = source[start:start + 400]
+    assert 'encoding="utf-8"' in call, "run_acceptance.py 的 subprocess.run 必须显式指定 encoding"
+    assert "errors=" in call, "解码失败要降级而不是抛异常"
