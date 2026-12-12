@@ -4,6 +4,8 @@
 
 > **本次整合（2026-12-06）**：本机原停在 PR #14，现已接入远端 `main`（#15–#23）并合并三个 VLA PR：#24 推理环境、#25 UniDriveVLA 适配器、#26 离线回放方案。合并后 `pytest` **277 passed**。
 
+[下载实验复核包和校园 YOLO 让行更新](docs/experiments/2026-12-handoff/README.md) · [新版接入说明](examples/campus_yolo/school-adapter.md) · [历史实验报告与回放](docs/experiments/2026-12-campus-bus/README.md)
+
 ## 当前状态
 
 | 能力 | 状态 | 入口 |
