@@ -59,26 +59,29 @@ ROLE_TARGET = "carla_vla_target"
 #: 交给 Traffic Manager 的背景交通（traffic.py 用）
 ROLE_TRAFFIC = "carla_vla_traffic"
 
-#: CARLA 的物理子步默认上限（秒）；服务端默认 max_substeps 也是 10
+#: CARLA 服务端的物理子步时长默认值（秒）
 DEFAULT_SUBSTEP_DT_S = 0.01
+#: CARLA 硬限制的物理子步数上界，越界服务端会拒绝接受
+MAX_SUBSTEPS_LIMIT = 16
 
 
 def fit_substepping(settings: Any, delta_s: float) -> bool:
-    """把 ``max_substeps`` 拉到能容下 ``delta_s``，让同步模式的时间步长合规。
+    """让同步模式**同时**满足 CARLA 的两条约束。
 
-    CARLA 要求 ``fixed_delta_seconds <= max_substep_delta_time * max_substeps``。
-    默认是 ``0.01 * 10 = 0.1 s``，而 ``--fps 5`` 对应 ``delta_s = 0.2 s``，
-    直接越界。越界后服务端会打印
+    CARLA 对 ``max_substeps`` 有两条并行要求，只满足一条会换个警告继续跑：
 
-        WARNING: synchronous mode and substepping are enabled but the values
-        for the simulation are not valid. ... the time deltas are not guaranteed
+    1. ``1 <= max_substeps <= 16``（硬限制）
+    2. ``fixed_delta_seconds <= max_substep_delta_time * max_substeps``
 
-    并要求调用方自负其责；实测这会让一次 tick 的耗时变得不可预期。
+    默认子步长 0.01 s 时，上界是 ``16 * 0.01 = 0.16 s``。而 ``--fps 5`` 对应
+    ``delta_s = 0.2 s``，**两条约束在这个子步长下无法同时成立**。所以要分两种情形：
 
-    这里只抬高 ``max_substeps``，不改细粒度子步长 —— 放大 ``max_substep_delta_time``
-    也能让乘积合规，但那等于降低物理精度，属于用正确性换合规。
+    * ``ceil(delta_s / max_dt) <= 16``：子步数放得下，保持细粒度子步长不动；
+    * 否则：子步数顶到 16，把子步长放宽到 ``delta_s / 16``（fps 5 时 0.0125 s，
+      只比默认粗 25%），这是同时满足两条约束的最小让步。
 
-    返回是否真的改了 ``max_substeps``（服务端没开 substepping 时通常不改）。
+    两条约束都违反时，CARLA 只打 WARNING 就照跑，物理时间步长不再保证 ——
+    实测表现是跑几个 tick 之后某次 tick 卡死到 RPC 超时。返回是否改动了设置。
     """
     if not getattr(settings, "substepping", False):
         return False
@@ -87,11 +90,22 @@ def fit_substepping(settings: Any, delta_s: float) -> bool:
         max_dt = DEFAULT_SUBSTEP_DT_S
     needed = int(math.ceil(float(delta_s) / max_dt - 1e-9))
     current = int(getattr(settings, "max_substeps", 0) or 0)
-    if needed <= current:
-        return False
-    settings.max_substep_delta_time = max_dt
-    settings.max_substeps = needed
-    return True
+    changed = False
+    if needed > MAX_SUBSTEPS_LIMIT:
+        steps = MAX_SUBSTEPS_LIMIT
+        max_dt = float(delta_s) / MAX_SUBSTEPS_LIMIT
+    else:
+        # 够用就别动：一律抬到 needed 会平白降精度；超过 16 的现值（服务端默认 20）
+        # 则要压回合法区间，否则会换来 "number of substeps ... range [1-16]" 警告。
+        steps = min(MAX_SUBSTEPS_LIMIT, max(1, needed, min(current, MAX_SUBSTEPS_LIMIT)))
+    if int(getattr(settings, "max_substeps", 0) or 0) != steps:
+        settings.max_substeps = steps
+        changed = True
+    if abs(float(getattr(settings, "max_substep_delta_time", 0.0) or 0.0) - max_dt) > 1e-12:
+        settings.max_substep_delta_time = max_dt
+        changed = True
+    return changed
+
 
 
 @dataclass
