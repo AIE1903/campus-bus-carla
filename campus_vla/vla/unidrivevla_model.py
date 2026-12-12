@@ -35,16 +35,27 @@ import 全部推迟到第一次 ``plan()``。
 * 输出取 ``out[0]["img_bbox"]["final_planning"]``，形状 ``(6, 2)``，累计点，
   y 前向 / x 侧向。
 
+已经接上（12-12）：
+
+* ``projection_mat`` 用 ``sim.camera_specs`` 的真实内外参算成 lidar2img，见
+  ``camera_projection``。不传 ``camera_specs`` 才退回单位阵，且会在
+  ``load_report["projection"]`` 里标出来。
+* ``ego_status`` 按 Bench2Drive 训练口径填
+  ``[speed, acc_x, acc_y, angvel_x, angvel_y, steer]``。前三项会以文本形式进
+  prompt，所以「车在动却报 0 m/s」是实打实的错误条件，不是中性默认值。
+
 已知边界（写进验收口径，不要当成精度结论）：
 
-* ``ego_motion`` / ``T_global`` / ``T_global_inv`` 用单位阵，``projection_mat`` 用单位阵,
-  ``ego_status`` 只填了速度、其余为 0 —— 官方 agent 给的是真实 ``lidar2img`` 与
-  ``[speed, acc_x, acc_y, angvel_x, angvel_y, steer]``。这些是模型 conditioning 的
-  一部分，缺失会让轨迹质量下降。当前用途是**打通闭环链路**，不是复现官方指标。
+* ``ego_motion`` / ``T_global`` / ``T_global_inv`` 仍是单位阵。官方 agent 给的是
+  带历史帧间位姿增量的版本，这条还没接。
+* 相机 rig 本身与 Bench2Drive 训练分布差异较大（自定义六机位、FOV 110°、
+  640×360 升采样到 960×544），投影矩阵接对不等于视觉先验对得上。
+* 当前用途是**打通闭环链路并逐项消除明显的 conditioning 缺陷**，不是复现官方指标。
 """
 
 from __future__ import annotations
 
+import math
 import os
 import sys
 import time
@@ -53,9 +64,12 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
+from .camera_projection import projection_matrices
+
 #: 官方六路在自车系里的位置名，按模型输入通道顺序排列。
 #: 直接复用适配器侧的常量，避免这里和那里各写一份、漂移了没人发现。
 from .unidrivevla import DEFAULT_CAMERA_ORDER as CAMERA_ORDER
+from .unidrivevla import UNIDRIVEVLA_CAMERA_MAP
 
 #: 上一次在 RTX 5060 Ti 上实测的输出形状，用来自检。
 EXPECTED_SHAPE: Tuple[int, int] = (6, 2)
@@ -87,6 +101,24 @@ def unwrap_checkpoint(raw: Any) -> Dict[str, Any]:
             for k, v in sd.items()
         }
     return sd
+
+
+def _coerce_ego_status(ego_status: Optional[Sequence[float]]) -> List[float]:
+    """把外部给的 ego_status 规整成 6 维 float 列表。
+
+    长度不对**直接抛**：6 维是模型契约，少一维会让 planning head 的形状校验
+    或 prompt 格式化出错；静默补 0 会把「接错了」伪装成「车停着」，那是最难
+    查的一类错。
+    """
+    if ego_status is None:
+        return [0.0] * 6
+    values = [float(value) for value in ego_status]
+    if len(values) != 6:
+        raise ValueError("ego_status 必须是 6 维，得到 %d 维" % len(values))
+    for index, value in enumerate(values):
+        if not math.isfinite(value):
+            raise ValueError("ego_status[%d] 不是有限数：%r" % (index, value))
+    return values
 
 
 def _install_fake_projects_packages(projects_dir: str) -> None:
@@ -129,7 +161,9 @@ class UniDriveVLAPlanner:
         height: int = 544,
         width: int = 960,
         allow_random: bool = False,
+        seed: Optional[int] = 0,
         config: str = DEFAULT_CONFIG,
+        camera_specs: Optional[Sequence[Any]] = None,
     ) -> None:
         # 全部 abspath：加载过程会 chdir 到 Bench2Drive，相对路径届时会按新 cwd 解析。
         self._repo = os.path.abspath(repo)
@@ -140,6 +174,19 @@ class UniDriveVLAPlanner:
         self._width = int(width)
         self._config = config
         self._allow_random = bool(allow_random)
+        #: 每次前向之前重设的随机种子。**这个 checkpoint 在 eval 模式下前向
+        #: 仍有 RNG 消费**：不设种子时同一输入连跑 4 次，末点纵向坐标极差
+        #: 3.05 m；每次前向之前 ``manual_seed(0)`` 后极差降到 0.059 m（残余
+        #: 来自 CuBLAS 的非确定性）。
+        #:
+        #: 固定种子不是"修好模型"，只是把评测从**不可复现**变成可复现——
+        #: 我们每次抽同一个样本。没有这一步，任何 conditioning 改动的效果都会
+        #: 被 3 m 量级的抖动淹没。设成 ``None`` 可以关掉（回到原始行为）。
+        self._seed = None if seed is None else int(seed)
+        #: 六路相机安装参数。给了才算得出真实 ``projection_mat``；不给就退回
+        #: 单位阵（等于告诉模型「六路都在原点直看前方」），只在纯结构自检时用。
+        self._camera_specs = tuple(camera_specs) if camera_specs else ()
+        self._projection_cache: Optional[Any] = None
         self._model = None
         self._torch = None
         self._load_report: Dict[str, Any] = {}
@@ -237,6 +284,11 @@ class UniDriveVLAPlanner:
                 "img_wh": [self._width, self._height],
                 "config": self._config,
                 "ckpt": self._ckpt,
+                # "specs" 才代表 projection_mat 是真实投影；"identity" 是降级态，
+                # 验收记录里必须能一眼看出来跑的是哪一种。
+                "projection": "specs" if self._camera_specs else "identity",
+                # 非 None 表示每次前向都重设了这个种子，结果可复现。
+                "seed": self._seed,
             }
         finally:
             os.chdir(prev_cwd)
@@ -267,20 +319,58 @@ class UniDriveVLAPlanner:
         arr = np.transpose(arr, (0, 3, 1, 2))       # (6, 3, H, W)
         return arr[None, ...]                       # (1, 6, 3, H, W)
 
+    def _projection_mat(self) -> Any:
+        """``(1, 6, 4, 4)`` 的 lidar2img，按模型通道顺序排好。
+
+        没给 ``camera_specs`` 时退回单位阵，并在 ``load_report`` 里标明
+        ``projection="identity"``，别让「忘了接」和「投影就是单位阵」混在一起。
+        """
+        torch = self._torch
+        if self._projection_cache is None:
+            if not self._camera_specs:
+                # 形状必须是 (1, N, 4, 4)。写成 ``np.eye(4).repeat(N, axis=0)``
+                # 会得到 (1, 4N, 4)，模型侧 matmul 直接报错。
+                matrix = np.broadcast_to(
+                    np.eye(4, dtype=np.float64),
+                    (len(CAMERA_ORDER), 4, 4),
+                ).copy()[None, ...]
+            else:
+                matrix = projection_matrices(
+                    self._camera_specs,
+                    camera_order=CAMERA_ORDER,
+                    camera_id_map=UNIDRIVEVLA_CAMERA_MAP,
+                    output_width=self._width,
+                    output_height=self._height,
+                )
+            # 连张量一起缓存：每帧重建一次等于每帧做一次 H2D 拷贝，
+            # 20 Hz 下白白占 PCIe 带宽。
+            self._projection_cache = torch.from_numpy(
+                np.ascontiguousarray(matrix)
+            ).to(self._device, dtype=torch.float32)
+        return self._projection_cache
+
     def plan(
         self,
         cameras: Sequence[Mapping[str, np.ndarray]],
         *,
         instruction: str = "",
+        ego_status: Optional[Sequence[float]] = None,
     ) -> np.ndarray:
         """取**最新一帧**跑一次前向，返回 ``(N, 2)`` 自车系累计轨迹。
 
         模型输入没有时间维，历史帧在此取最后一帧；历史语义由适配器侧的
         ``select_history`` 负责（多帧时序是另一条线）。
 
-        ``instruction`` 当前不参与计算：这个 checkpoint 用 ``gt_ego_fut_cmd``
-        （导航命令 one-hot）而不是语言指令做条件。留着形参是为了对齐 ``Planner``
-        协议。
+        Args:
+            cameras: 六路历史帧（旧→新），每帧「位置名 → RGB」。
+            instruction: 当前不参与计算（这个 checkpoint 用 ``gt_ego_fut_cmd``
+                做条件），留着形参是为了对齐 ``Planner`` 协议。
+            ego_status: 6 维自车状态，顺序与 Bench2Drive 训练口径一致
+                ``[speed, ax, ay, angvel_x, angvel_y, steer]``。**前三项会以
+                文本形式进 prompt**（"Ego speed: {speed:.2f} m/s,
+                acceleration: ({ax:.2f}, {ay:.2f}) m/s^2"），所以填 0 不是"中
+                性默认值"，而是明确告诉模型"车停着"。不给时按全 0 处理以保持
+                向后兼容。
         """
         if not cameras:
             raise ValueError("cameras 为空：至少需要一帧六路图像")
@@ -291,13 +381,16 @@ class UniDriveVLAPlanner:
         c = len(CAMERA_ORDER)
         cmd = [0.0] * 6
         cmd[GO_STRAIGHT_CMD_INDEX] = 1.0
+        ego_vector = _coerce_ego_status(ego_status)
         inputs = dict(
             img=img,
             img_metas=[{"ego_motion": np.eye(4), "T_global": np.eye(4),
                         "T_global_inv": np.eye(4)}],
-            projection_mat=torch.eye(4, device=self._device).repeat(1, c, 1, 1),
+            projection_mat=self._projection_mat(),
             # ego_status 留在 fp32：转 bf16 会让运动头 dtype 不匹配
-            ego_status=torch.zeros(1, 6, dtype=torch.float32, device=self._device),
+            ego_status=torch.tensor(
+                [ego_vector], dtype=torch.float32, device=self._device
+            ),
             gt_ego_fut_cmd=torch.tensor([cmd], device=self._device),
             image_wh=torch.tensor(
                 [[[self._width, self._height]] * c],
@@ -310,6 +403,12 @@ class UniDriveVLAPlanner:
         )
 
         t0 = time.time()
+        # 前向里有 RNG 消费（见 __init__ 里 seed 的说明）。前向之前重设种子，
+        # 让同一输入给出同一条轨迹；否则闭环评测不可复现。
+        if self._seed is not None:
+            torch.manual_seed(self._seed)
+            if self._device == "cuda":
+                torch.cuda.manual_seed_all(self._seed)
         with torch.no_grad(), torch.autocast(self._device, dtype=torch.bfloat16):
             out = self._model(**inputs)
         if self._device == "cuda":

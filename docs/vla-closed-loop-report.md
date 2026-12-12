@@ -67,7 +67,23 @@ VLA 这一路的问题在于：模型单次推理要 1.5–3 s（实测 3.2–3.
 4. **性能**——轨迹复用（`plan_every_n`）+ 5 Hz 控制，把八条用例从 5.7 小时压到约 1 小时；日志剥掉六路图像（原来一帧 45 MB）。
 5. **验收侧**——`vla` 档从 `offline_replay` 改成 `carla_closed_loop`；`vla_calls == 0` 直接判 `invalid`，不让「模型一次没跑」被读成「车停着没遇到」。
 
+**12-12 补做**（不计入上面的实机结果——那批是在补齐之前跑的）：
+
+6. **真实 `projection_mat`**（`camera_projection.py` 新增）——用 `CameraSpec` 现成的内外参算 `lidar2img`，替掉原来的单位阵。
+7. **真实 `ego_status`**——按 Bench2Drive 训练口径填 6 维（速度 / 纵横向加速度 / 角速度 / 转向角），替掉原来的全 0。**其中前三项会以文本形式进 prompt，原来等于告诉模型「车停着」。**
+8. **固定前向随机性**——见下面 3.3 的附注，这条比 6、7 都重要。
+
 ### 3.3 实机结果
+
+> **重要附注（12-12 发现）：下面的成绩是在「同一帧能给出差 3 m 的轨迹」这个条件下测出来的。**
+>
+> 给 `ego_status`/`projection_mat` 做 A/B 对比时撞出来的：同一个 checkpoint、同一张图、eval 模式（98 个 dropout 全关），连跑 4 次，末点纵向坐标从 15.98 漂到 19.03，**极差 3.05 m**。每次前向之前 `manual_seed(0)` 后极差降到 0.059 m；但另一组调用序列里重复得到 0.52 m，`CUBLAS_WORKSPACE_CONFIG=:4096:8` 也没改变，残余噪声的来源没有完全查明 —— 量级在 **0.06–0.52 m**。
+>
+> 也就是说，那批结果里「模型能力不行」和「评测不可复现」是混在一起的。5 Hz 闭环下每帧轨迹抖 3 m，Pure Pursuit 跟出来的方向盘量必然跟着抖。
+>
+> 已在 `UniDriveVLAPlanner` 里固定种子（`--vla-seed` / `ACCEPTANCE_VLA_SEED`，默认 0，传 -1 回到旧行为）。注意这**不是修好模型**，只是让评测可复现——真实的不确定性还在，只是每次抽同一个样本。
+>
+> 重跑验收是下一步，本文所有实机数字都需要在新口径下重测才可比。
 
 跑批：`scripts/run_acceptance.py --scheme vla --out runs/acceptance/v3`，5 Hz 控制、决策间隔 1 s、单次推理 3.2–3.7 s，八条用例总耗时 **1873 s（31 分钟）**。
 
@@ -102,13 +118,13 @@ VLA 这一路的问题在于：模型单次推理要 1.5–3 s（实测 3.2–3.
 **原因分析（三条，按可能性排序）**：
 
 1. **相机 rig 与训练分布不一致。** UniDriveVLA 的 Stage3 权重是在 Bench2Drive 上训的，输入是 1600×900、六路标准位姿（约 70° FOV）。我们的校巴是自定义六个机位、FOV 110°、斜向外看（为绕开校巴车顶缺材质），还把 640×360 升采样到 960×544。模型看到的几何关系和训练时不一样，输出轨迹自然不可靠。
-2. **条件输入不完整。** 现在 `ego_motion`/`T_global`/`projection_mat` 都填单位阵，`ego_status` 只填了速度其余为 0。官方 agent 给的是真实 `lidar2img` 和 `[speed, acc_x, acc_y, angvel_x, angvel_y, steer]`。这些是模型 conditioning 的一部分，缺了会让轨迹质量下降——但我没有把它们接到真实标定，因为那要先做相机内参/外参标定，超出本次时间盒。
+2. **条件输入不完整。** 当时 `ego_motion`/`T_global`/`projection_mat` 都填单位阵，`ego_status` 全为 0。官方 agent 给的是真实 `lidar2img` 和 `[speed, acc_x, acc_y, angvel_x, angvel_y, steer]`。这些是模型 conditioning 的一部分，缺了会让轨迹质量下降。**其中影响最直接的是 `ego_status[0:3]`：官方 prompt 模板会把它格式化成文本念给模型（"Ego speed: {speed:.2f} m/s, acceleration: ({ax:.2f}, {ay:.2f})"），填 0 不是中性默认值，而是明确告诉模型「车停着」——与图像直接矛盾。** 12-12 补做了真实 `projection_mat` 与真实 `ego_status`（见 `docs/vla-improvement-roadmap.md` 的落地记录），`ego_motion`/`T_global` 仍是单位阵。
 3. **导航命令是常量。** `gt_ego_fut_cmd` 现在恒为「直行」。固定路线里其实有弯，模型拿不到转向意图。
 
 **改进方法（按性价比排序）**：
 
-1. **补 `ego_status`**——速度、加速度、转向角都能从 `EgoState` 和上一帧 action 拿到，改动小、收益直接。
-2. **接真实投影矩阵**——用 `CameraSpec` 的内参和六路外参算 `lidar2img`，让感知分支看到正确的几何。
+1. **补 `ego_status`** ✅ 12-12 已做——新增横向加速度 / 偏航角速度 / 转向角三个量，按官方顺序组装成 6 维。速度与加速度原来不是"填了速度其余为 0"而是**全 0**。
+2. **接真实投影矩阵** ✅ 12-12 已做——`CameraSpec` 本来就带完整内外参（不需要另做标定），换成真实 `lidar2img`。这两项做完后还没重跑验收，所以**上面的成绩表仍然是补齐之前的口径**。
 3. **让导航命令跟着路线走**——从 `GlobalRoutePlanner` 的下一段航向推出 `TURN_LEFT/RIGHT/G0_STRAIGHT`，而不是写死直行。
 4. **在自有数据上微调**——录一批校巴六路帧 + 人工轨迹，做少量 epoch 的微调。这是最治本但成本最高的路径。
 5. **换用与 rig 匹配的开源权重**——如果找不到，就承认这一路在当前算力与时间下的天花板，用 YOLO/VLM 两路撑结论。

@@ -169,7 +169,11 @@ def build_command(case: Dict[str, Any], scheme: str, cfg: Dict[str, Any],
                  "--carla-timeout",
                  os.environ.get("ACCEPTANCE_VLA_CARLA_TIMEOUT", "180"),
                  # 相机 5 Hz，控制跑 20 Hz 只是同一张图重复四次。
-                 "--fps", os.environ.get("ACCEPTANCE_VLA_FPS", "5")]
+                 "--fps", os.environ.get("ACCEPTANCE_VLA_FPS", "5"),
+                 # 这个 checkpoint 在 eval 模式下前向仍消费 RNG：不固定种子时
+                 # 同一输入连跑 4 次末点纵向坐标极差 3 m 量级，任何改动都会被
+                 # 噪声淹没。默认固定成 0；设成 -1 可以复现"不干预"的旧行为。
+                 "--vla-seed", os.environ.get("ACCEPTANCE_VLA_SEED", "0")]
         if vlm:
             extra += ["--vla-vlm", vlm]
         return [python, str(ROOT / "scripts/run_demo.py"),

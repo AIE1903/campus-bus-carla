@@ -614,6 +614,9 @@ class CarlaEnv:
                 self._ego,
                 frame=int(snapshot.frame),
                 timestamp=timestamp,
+                # 本 tick 刚施加的方向盘量。模型侧 ego_status[5] 就是它，
+                # 不传的话训练口径的转向维永远是 0。
+                steer=float(action.steer),
             ),
         )
 

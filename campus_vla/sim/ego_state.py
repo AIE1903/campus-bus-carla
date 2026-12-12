@@ -53,6 +53,36 @@ def longitudinal_accel(acceleration: Any, yaw_deg: float) -> float:
     return ax * math.cos(yaw) + ay * math.sin(yaw)
 
 
+def lateral_accel(acceleration: Any, yaw_deg: float) -> float:
+    """把世界系加速度投影到**车体右方**，得到横向加速度（m/s²）。
+
+    与 :func:`longitudinal_accel` 同一套几何：``forward=(cosθ, sinθ)``，
+    ``right=(-sinθ, cosθ)``。正值 = 向车体右侧加速（左转时的离心方向）。
+
+    注意：CARLA 的 ``get_acceleration()`` 是世界系向量（含重力），这里只取
+    水平面内垂直于车头的分量，z 分量（重力）不参与。
+    """
+    if acceleration is None:
+        return 0.0
+    ax = _require_finite("acceleration.x", acceleration.x)
+    ay = _require_finite("acceleration.y", acceleration.y)
+    _require_finite("acceleration.z", acceleration.z)
+    yaw = math.radians(_require_finite("yaw_deg", yaw_deg))
+    return -ax * math.sin(yaw) + ay * math.cos(yaw)
+
+
+def yaw_rate_from_angular_velocity(angular_velocity: Any) -> float:
+    """取 CARLA 车体角速度的 z 分量并转成 **rad/s**。
+
+    CARLA 的 ``get_angular_velocity()`` 单位是**度/秒**（UE 的惯例），这里换成
+    弧度制，与 Bench2Drive 训练数据里 IMU 陀螺仪的口径一致。
+    """
+    if angular_velocity is None:
+        return 0.0
+    w = _require_finite("angular_velocity.z", angular_velocity.z)
+    return math.radians(w)
+
+
 @dataclass(frozen=True)
 class EgoState:
     """一帧自车状态：位姿 + 速度/加速度 + 任务反馈。
@@ -71,6 +101,14 @@ class EgoState:
     yaw: float
     speed_mps: float
     accel_mps2: float
+    #: 横向加速度（m/s²，车体右为正）。转弯时的离心量，直线行驶约为 0。
+    lateral_accel_mps2: float = 0.0
+    #: 偏航角速度（rad/s，逆时针为正）。CARLA 读数度/秒，这里已转弧度。
+    yaw_rate_radps: float = 0.0
+    #: **上一 tick 实际施加**的方向盘量（-1 左 ~ +1 右）。
+    #: 它不是物理状态而是控制量，但 Bench2Drive 的训练标签 ``ego_status[5]``
+    #: 就是它，所以放在同一张快照里，免得下游再去翻控制日志。
+    steer: float = 0.0
     mission_distance_m: float = 0.0
     mission_progress: float = 0.0
     coordinate_frame: str = "carla_world"
@@ -88,6 +126,9 @@ class EgoState:
             "yaw",
             "speed_mps",
             "accel_mps2",
+            "lateral_accel_mps2",
+            "yaw_rate_radps",
+            "steer",
             "mission_distance_m",
             "mission_progress",
         ):
@@ -114,6 +155,9 @@ class EgoState:
             "rotation_deg": [self.roll, self.pitch, self.yaw],
             "speed_mps": self.speed_mps,
             "accel_mps2": self.accel_mps2,
+            "lateral_accel_mps2": self.lateral_accel_mps2,
+            "yaw_rate_radps": self.yaw_rate_radps,
+            "steer": self.steer,
             "mission_distance_m": self.mission_distance_m,
             "mission_progress": self.mission_progress,
             "coordinate_frame": self.coordinate_frame,
@@ -204,6 +248,7 @@ def ego_state_from_actor(
     frame: Optional[int] = None,
     timestamp: Optional[float] = None,
     coordinate_frame: str = "carla_world",
+    steer: float = 0.0,
 ) -> EgoState:
     """把 CARLA 车辆 actor 的读数整理成 :class:`EgoState`。
 
@@ -218,6 +263,8 @@ def ego_state_from_actor(
             取不到（纯 Python 假 actor）时记为 0。
         timestamp: 仿真时刻（秒）；不传同上，取不到时为 0.0。
         coordinate_frame: 位姿坐标系标签，默认 ``carla_world``。
+        steer: 本 tick 实际施加的方向盘量；调用方负责说明它来自哪一帧，
+            本函数只做校验与记录。
     """
     transform = vehicle.get_transform()
     location = transform.location
@@ -234,6 +281,13 @@ def ego_state_from_actor(
     if callable(get_acceleration):
         acceleration = get_acceleration()
     accel = longitudinal_accel(acceleration, float(rotation.yaw))
+    lat_accel = lateral_accel(acceleration, float(rotation.yaw))
+
+    angular_velocity = None
+    get_angular_velocity = getattr(vehicle, "get_angular_velocity", None)
+    if callable(get_angular_velocity):
+        angular_velocity = get_angular_velocity()
+    yaw_rate = yaw_rate_from_angular_velocity(angular_velocity)
 
     if frame is None or timestamp is None:
         try:
@@ -264,6 +318,9 @@ def ego_state_from_actor(
         yaw=float(rotation.yaw),
         speed_mps=speed,
         accel_mps2=accel,
+        lateral_accel_mps2=lat_accel,
+        yaw_rate_radps=yaw_rate,
+        steer=float(steer),
         mission_distance_m=mission_distance,
         mission_progress=mission_progress,
         coordinate_frame=coordinate_frame,
@@ -274,6 +331,8 @@ __all__ = [
     "EgoState",
     "MissionProgress",
     "ego_state_from_actor",
+    "lateral_accel",
     "longitudinal_accel",
     "speed_from_velocity",
+    "yaw_rate_from_angular_velocity",
 ]

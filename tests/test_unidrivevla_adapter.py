@@ -16,6 +16,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from campus_vla.bev.contracts import CAMERA_LAYOUT
+from campus_vla.sim.ego_state import EgoState
 from campus_vla.traj import EgoTrajectory
 from campus_vla.vla import Action, Observation, VLAAdapter, available, build
 from campus_vla.vla.unidrivevla import (
@@ -26,6 +27,7 @@ from campus_vla.vla.unidrivevla import (
     UniDriveVLAAdapter,
     collect_cameras,
     ego_points_to_trajectory,
+    ego_status_from_state,
     map_cameras,
     select_history,
 )
@@ -40,8 +42,14 @@ class FakePlanner:
         self.points = np.asarray(points, dtype=float)
         self.calls = []
 
-    def plan(self, cameras, *, instruction):
-        self.calls.append({"cameras": list(cameras), "instruction": instruction})
+    def plan(self, cameras, *, instruction, ego_status=None):
+        self.calls.append(
+            {
+                "cameras": list(cameras),
+                "instruction": instruction,
+                "ego_status": ego_status,
+            }
+        )
         return self.points
 
 
@@ -393,3 +401,92 @@ def test_adapter_describe_exposes_open_items():
 def test_adapter_rejects_invalid_lateral_sign():
     with pytest.raises(ValueError, match="lateral_sign"):
         UniDriveVLAAdapter(planner=FakePlanner(_straight()), lateral_sign=0.5)
+
+
+# ------------------------------------------------------- ego_status 接线
+#
+# 模型的 ``ego_status[0:3]`` 会以文本形式进 prompt（"Ego speed: {speed:.2f}
+# m/s, acceleration: ({ax:.2f}, {ay:.2f}) m/s^2"）。所以「车在动却报 0」不是
+# 中性默认值，而是与图像矛盾的显式条件。这一组测试盯三件事：
+# 组装顺序对不对、符号对不对、以及拿不到状态时有没有留下痕迹。
+
+
+def _ego_state(*, speed=5.0, accel_long=1.2, accel_lat=-0.4, steer=0.15):
+    return EgoState(
+        timestamp=0.0,
+        frame=0,
+        x=0.0,
+        y=0.0,
+        z=0.0,
+        roll=0.0,
+        pitch=0.0,
+        yaw=0.0,
+        speed_mps=speed,
+        accel_mps2=accel_long,
+        lateral_accel_mps2=accel_lat,
+        steer=steer,
+    )
+
+
+def test_ego_status_vector_matches_bench2drive_order():
+    """顺序必须是 [speed, ax, ay, angvel_x, angvel_y, steer]。"""
+    vector = ego_status_from_state(_ego_state())
+    assert vector.dtype == np.float32
+    assert list(vector) == pytest.approx([5.0, 1.2, 0.4, 0.0, 0.0, 0.15])
+
+
+def test_ego_status_flips_lateral_sign_to_training_convention():
+    """训练口径是 ``ego_accel = [acc_x, -acc_y]``（CARLA 左手 → 右手）。"""
+    vector = ego_status_from_state(_ego_state(accel_lat=2.5))
+    assert vector[2] == pytest.approx(-2.5)
+
+
+def test_ego_status_is_none_without_state():
+    assert ego_status_from_state(None) is None
+
+
+def test_ego_status_rejects_non_finite_state():
+    state = _ego_state()
+    object.__setattr__(state, "speed_mps", float("nan"))
+    assert ego_status_from_state(state) is None
+
+
+def test_adapter_forwards_ego_status_to_planner():
+    planner = FakePlanner(_straight())
+    adapter = UniDriveVLAAdapter(planner=planner)
+    obs = _obs(timestamp=0.0)
+    obs.extra["ego_state"] = _ego_state(speed=7.5)
+    adapter.act(obs)
+    sent = planner.calls[-1]["ego_status"]
+    assert sent is not None
+    assert sent[0] == pytest.approx(7.5)
+
+
+def test_adapter_counts_missing_ego_state_and_reports_zeros():
+    planner = FakePlanner(_straight())
+    adapter = UniDriveVLAAdapter(planner=planner)
+    action = adapter.act(_obs(timestamp=0.0))
+    assert planner.calls[-1]["ego_status"] is None
+    assert adapter.ego_status_missing == 1
+    assert action.meta["ego_status_source"] == "zeros"
+
+
+def test_adapter_meta_marks_real_ego_state_source():
+    planner = FakePlanner(_straight())
+    adapter = UniDriveVLAAdapter(planner=planner)
+    obs = _obs(timestamp=0.0)
+    obs.extra["ego_state"] = _ego_state()
+    action = adapter.act(obs)
+    assert adapter.ego_status_missing == 0
+    assert action.meta["ego_status_source"] == "ego_state"
+
+
+def test_adapter_marks_reused_steps_as_skipped():
+    """沿用上一条轨迹时压根没调模型，不能把它记成「模型看到 0 速度」。"""
+    planner = FakePlanner(_straight())
+    adapter = UniDriveVLAAdapter(planner=planner, plan_every_n=3)
+    first = adapter.act(_obs(timestamp=0.0))
+    second = adapter.act(_obs(timestamp=0.5))
+    assert first.meta["ego_status_source"] == "zeros"
+    assert second.meta["trajectory_reused"] is True
+    assert second.meta["ego_status_source"] == "skipped"

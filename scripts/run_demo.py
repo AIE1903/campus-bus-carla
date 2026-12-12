@@ -54,6 +54,7 @@ def _build_adapter(args):
             "没有权重时 planning head 会静默保持随机，跑出来的轨迹毫无意义。"
         )
 
+    from campus_vla.sim.camera_specs import bus_camera_specs
     from campus_vla.vla.unidrivevla_model import UniDriveVLAPlanner
 
     planner = UniDriveVLAPlanner(
@@ -63,6 +64,12 @@ def _build_adapter(args):
         device=args.vla_device,
         height=args.vla_height,
         width=args.vla_width,
+        # 六路安装参数必须和真正 spawn 出来的相机是同一份配置，否则
+        # projection_mat 描述的相机与图像对不上，比给单位阵更容易误导。
+        # 下面构造 env 时用的也是 bus_camera_specs()。
+        camera_specs=bus_camera_specs(),
+        # -1 是"不改"，None 才是真正关闭；这里显式转换，免得上游把 -1 当种子用。
+        seed=None if int(args.vla_seed) < 0 else int(args.vla_seed),
     )
     kwargs = {"planner": planner, "plan_every_n": max(1, int(args.vla_plan_every_n))}
     if args.vla_latency_s is not None:
@@ -122,6 +129,11 @@ def main() -> int:
                         help="每 N 个控制步才真跑一次模型，中间沿用上一条世界系轨迹。"
                              "1 = 每步都调。模型输出是 3 s 前瞻，闭环里单帧 4 s，"
                              "调 20 相当于 1 s 决策周期，一趟 35 s 场景从 40 min 压到 2 min。")
+    parser.add_argument("--vla-seed", type=int, default=0,
+                        help="每次前向之前重设的随机种子。这个 checkpoint 在 eval 模式下"
+                             "前向仍消费 RNG：不设种子时同一输入连跑 4 次，末点纵向坐标"
+                             "极差 3.05 m；设 0 后降到 0.059 m。评测必须固定它，否则"
+                             "任何改动的效果都被抖动淹没。传 -1 关闭（回到原始行为）。")
     args = parser.parse_args()
     ego_waypoint = None
     if args.spawn_waypoint:
