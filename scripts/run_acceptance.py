@@ -161,7 +161,15 @@ def build_command(case: Dict[str, Any], scheme: str, cfg: Dict[str, Any],
         vlm = os.environ.get("ACCEPTANCE_VLA_VLM", "")
         if not repo or not ckpt:
             return None
-        extra = ["--vla-repo", repo, "--vla-ckpt", ckpt]
+        extra = ["--vla-repo", repo, "--vla-ckpt", ckpt,
+                 "--vla-plan-every-n",
+                 os.environ.get("ACCEPTANCE_VLA_PLAN_EVERY_N", "20"),
+                 # 下园地图首次 get_world() 超过默认 20 s，不放大会直接
+                 # 报 time-out of 20000ms 而整个用例作废。
+                 "--carla-timeout",
+                 os.environ.get("ACCEPTANCE_VLA_CARLA_TIMEOUT", "180"),
+                 # 相机 5 Hz，控制跑 20 Hz 只是同一张图重复四次。
+                 "--fps", os.environ.get("ACCEPTANCE_VLA_FPS", "5")]
         if vlm:
             extra += ["--vla-vlm", vlm]
         return [python, str(ROOT / "scripts/run_demo.py"),

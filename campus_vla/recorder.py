@@ -413,6 +413,29 @@ class Recorder:
             if fp is not None and not fp.closed:
                 fp.flush()
 
+    @staticmethod
+    def _safe_extra(extra: Any) -> Any:
+        """把 ``extra`` 里不可进 jsonl 的大对象换成摘要。
+
+        ``UniDriveVLA`` 需要六路图像，而契约的 ``Observation.frame`` 只有单帧单相机，
+        所以图像是塞在 ``extra['multi_camera']`` 里传的。直接序列化会让每条推理记录
+        带上六路原始像素（实测一帧 45 MB、125 帧 2.7 GB），既拖慢写盘又把磁盘吃满。
+        日志只保留「有几路、齐不齐」，图像本身走 ``image_writer`` 那条通道。
+        """
+        if not isinstance(extra, dict):
+            return extra
+        multi = extra.get("multi_camera")
+        if multi is None:
+            return extra
+        safe = dict(extra)
+        frames = getattr(multi, "frames", None)
+        safe["multi_camera"] = {
+            "frames": len(frames) if frames is not None else None,
+            "complete": getattr(multi, "complete", None),
+            "stripped": "images omitted from log; see image_writer stats",
+        }
+        return safe
+
     def record_inference_input(
         self,
         inference_id: str,
@@ -440,7 +463,7 @@ class Recorder:
                 "timestamp": observation.timestamp,
                 "speed_mps": observation.speed_mps,
                 "instruction": observation.instruction,
-                "extra": observation.extra,
+                "extra": self._safe_extra(observation.extra),
                 "image_file": image_file,
                 "image_shape": list(observation.frame.shape),
             },

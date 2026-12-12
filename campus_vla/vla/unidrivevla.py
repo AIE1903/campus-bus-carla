@@ -424,6 +424,7 @@ class UniDriveVLAAdapter:
         follower: Optional[PurePursuitFollower] = None,
         latency_hint_s: float = DEFAULT_LATENCY_S,
         max_buffered: int = 16,
+        plan_every_n: int = 1,
     ) -> None:
         if history_len < 1:
             raise ValueError("history_len 至少为 1，得到 %r" % (history_len,))
@@ -437,6 +438,13 @@ class UniDriveVLAAdapter:
         self._follower = follower or PurePursuitFollower()
         self._latency_s = float(latency_hint_s)
         self._max_buffered = max(int(max_buffered), self._history_len + 1)
+        #: 每 N 个控制步才真跑一次模型，中间沿用上一条**世界系**轨迹。
+        #: 模型输出本来就是 6 点 × interval_s 的前瞻（默认 3 s），没必要每 50 ms 重算；
+        #: 闭环里单帧推理 4 s，每步都调会把一趟 35 s 场景拖成 40 分钟。
+        #: 1 = 保持旧行为（每步都调）。
+        self._plan_every_n = max(1, int(plan_every_n))
+        self._cached_trajectory: Any = None
+        self._reuse_left = 0
         self._instruction = ""
         self._samples: List[Tuple[float, Dict[str, np.ndarray]]] = []
 
@@ -448,6 +456,8 @@ class UniDriveVLAAdapter:
     def reset(self, instruction: str) -> None:
         self._instruction = str(instruction)
         self._samples.clear()
+        self._cached_trajectory = None
+        self._reuse_left = 0
 
     def act(self, obs: Observation) -> Action:
         cameras = collect_cameras(obs)  # 接线错误要炸，不要静默返回停车
@@ -460,21 +470,31 @@ class UniDriveVLAAdapter:
         )
         history_complete = len(self._samples) >= self._history_len
 
-        planner = self._require_planner()
-        raw = planner.plan(history, instruction=self._instruction)
-
-        try:
+        reused = False
+        if self._cached_trajectory is not None and self._reuse_left > 0:
+            # 沿用上一条轨迹。它在世界系里，所以车往前走了也不用重算，
+            # Pure Pursuit 拿当前位姿照样能跟。
+            self._reuse_left -= 1
+            trajectory = self._cached_trajectory
             pose = self._pose_of(obs)
-            trajectory = ego_points_to_trajectory(
-                raw,
-                pose=pose,
-                speed_mps=float(obs.speed_mps),
-                interval_s=self._interval_s,
-                lateral_sign=self._lateral_sign,
-                max_step_m=self._max_step_m,
-            )
-        except ValueError as exc:
-            return self._fail_safe("模型轨迹不可用：%s" % exc)
+            reused = True
+        else:
+            planner = self._require_planner()
+            raw = planner.plan(history, instruction=self._instruction)
+            try:
+                pose = self._pose_of(obs)
+                trajectory = ego_points_to_trajectory(
+                    raw,
+                    pose=pose,
+                    speed_mps=float(obs.speed_mps),
+                    interval_s=self._interval_s,
+                    lateral_sign=self._lateral_sign,
+                    max_step_m=self._max_step_m,
+                )
+            except ValueError as exc:
+                return self._fail_safe("模型轨迹不可用：%s" % exc)
+            self._cached_trajectory = trajectory
+            self._reuse_left = self._plan_every_n - 1
 
         if trajectory is None:
             return self._fail_safe("模型预测位移为 0（全部点与自车重合）")
@@ -496,6 +516,8 @@ class UniDriveVLAAdapter:
                 "latency_hint_s": self._latency_s,
                 "history_len": len(history),
                 "history_complete": history_complete,
+                "trajectory_reused": reused,
+                "plan_every_n": self._plan_every_n,
                 "lateral_sign": self._lateral_sign,
             }
         )

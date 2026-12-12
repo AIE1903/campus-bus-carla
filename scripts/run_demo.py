@@ -64,7 +64,7 @@ def _build_adapter(args):
         height=args.vla_height,
         width=args.vla_width,
     )
-    kwargs = {"planner": planner}
+    kwargs = {"planner": planner, "plan_every_n": max(1, int(args.vla_plan_every_n))}
     if args.vla_latency_s is not None:
         kwargs["latency_hint_s"] = float(args.vla_latency_s)
     return build("unidrivevla", **kwargs)
@@ -80,6 +80,10 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=None, help="覆盖场景交通 seed")
     parser.add_argument("--run-id", default=None, help="不给就用时间戳")
     parser.add_argument("--port", type=int, default=CARLA_PORT, help="CARLA RPC 端口")
+    parser.add_argument("--fps", type=float, default=None,
+                        help="控制频率（Hz），默认 20（FIXED_DELTA_S=0.05）。"
+                             "相机是 5 Hz（sensor_tick=0.2），跑 20 Hz 等于同一个 tick "
+                             "重复四次；VLA 闭环用 5 Hz 更省，且不会丢信息。")
     parser.add_argument("--carla-timeout", type=float, default=None,
                         help="CARLA RPC 超时（秒）。下园地图首次 get_world() 要序列化整张"
                              "地图，20 s 默认值不够，会报 time-out of 20000ms。")
@@ -113,7 +117,11 @@ def main() -> int:
     parser.add_argument("--vla-height", type=int, default=544)
     parser.add_argument("--vla-width", type=int, default=960)
     parser.add_argument("--vla-latency-s", type=float, default=None,
-                        help="覆盖适配器的 latency_hint_s；同步模式下填 0 让它退化成同步")
+                        help="覆盖适配器的 latency_hint_s（仅记录进 meta，调度器不读它）")
+    parser.add_argument("--vla-plan-every-n", type=int, default=1,
+                        help="每 N 个控制步才真跑一次模型，中间沿用上一条世界系轨迹。"
+                             "1 = 每步都调。模型输出是 3 s 前瞻，闭环里单帧 4 s，"
+                             "调 20 相当于 1 s 决策周期，一趟 35 s 场景从 40 min 压到 2 min。")
     args = parser.parse_args()
     ego_waypoint = None
     if args.spawn_waypoint:
@@ -154,6 +162,10 @@ def main() -> int:
         env_kwargs["bev_specs"] = bus_camera_specs()
     if args.carla_timeout is not None:
         env_kwargs["timeout_s"] = float(args.carla_timeout)
+    if args.fps is not None:
+        if args.fps <= 0:
+            parser.error("--fps 必须为正数")
+        env_kwargs["fps"] = float(args.fps)
     env = CarlaEnv(**env_kwargs)
 
     runtime = None
