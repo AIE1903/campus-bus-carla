@@ -152,7 +152,7 @@ schtasks /run /tn CarlaHeadless
 
 顺带排除的还有资源耗尽：两个实例同时存在时显存也只有 361 MiB，系统日志里**没有** TDR（`nvlddmkm` 4101），只有 12-11 的 Kernel-Power 睡眠/唤醒记录。进程活着、端口在听、几乎不占显存 —— 那不是被挤爆，是当时渲染本来就没在出力。
 
-### 5.2 真正的根因：同步模式的子步配置越界
+### 5.2 两个候选：子步配置越界、`-RenderOffScreen` 本身
 
 崩溃前 stderr 的第一行就是答案：
 
@@ -170,6 +170,22 @@ Be very careful about that, the time deltas are not guaranteed.
 **修复**（`campus_vla/sim/world.py` 的 `fit_substepping()`）：把 `max_substeps` 抬到 `ceil(delta_s / max_substep_delta_time)`（fps 5 时 10 → 20）。只改子步**数量**、不动子步**时长**，不用降低物理精度去换合规。
 
 **判据**：修好之后那条 WARNING 应该消失 —— 这是比「跑完没崩」更快的验证信号。
+
+### 5.3 另一条候选：`-RenderOffScreen` 本身（尚未定论）
+
+上一条的子步越界确实存在，但它**未必是崩溃的全部原因**。两个关键对照：
+
+| 对照 | 结果 | 说明 |
+|---|---|---|
+| `--adapter mock`（无权重、不吃显存） | 同样在第 5–6 帧冻结 | 我们自己的任何代码都无法解释，排除新改动 |
+| 裸 CARLA tick 探针（空世界，只 tick，不 spawn） | 40 次全过，一次没卡 | 服务端本身能 tick |
+| v3 那批（窗口模式 CARLA） | 6/8 valid | 同一份 fps 5 配置 |
+
+两个对照的交集是「**有物理体 + 有渲染**」；而 v3 与现在的唯一差别是 CARLA 从窗口模式换成了 `-RenderOffScreen`。所以 `-RenderOffScreen` 是同等量级、甚至更可能的候选。
+
+**待办**：`tscon` 之后会话已恢复 Active，窗口模式具备启动条件。用窗口模式（去掉 `-RenderOffScreen`）+ `--adapter mock` 复验一次即可定性 —— mock 不加载权重，是最便宜的判据。
+
+> 状态标注：本节结论**未定**。定论出来后请删掉这段标注并把结论写实。
 
 ---
 
