@@ -21,8 +21,10 @@ import csv
 import json
 import math
 import os
+import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -130,6 +132,57 @@ def metrics_from_run(run_dir: Path) -> Dict[str, Any]:
     return out
 
 
+def resolve_run_dir(runs_root: Path, run_id: str,
+                    since: Optional[float] = None) -> Optional[Path]:
+    """定位一次运行的真实产物目录（``runs/<run_id>`` 可能已被改名成 ``<run_id>_N``）。
+
+    ``Recorder.unique_run_dir()`` 在 ``runs/<run_id>`` 已存在时改用 ``<run_id>_2``、
+    ``_3`` …，真实 run_id 只写在那个目录的 ``meta.json`` 里。这里必须按同一规则
+    找回来，否则撞名后 summary 明明在 ``<run_id>_7``，验收却只会看原名目录、判
+    ``no_summary_rc0`` —— 一次完全成功的运行被静默记成 invalid。
+
+    只认「含 summary.json」的目录：有目录没 summary 说明它正在写或上次崩了，
+    不能当作本次结果。后缀目录取冲突序号 N 最大的那个（同 N 再比 mtime），
+    因为那才是最新一次改名。``since``（墙钟秒）给定时还要求 summary 是本次
+    跑批之后写的：否则会把上一轮同名残留的 summary 认成本次成功，那是反方向
+    的静默造假。都没有则返回 None，让调用方老实报 invalid。
+    """
+    runs_root = Path(runs_root)
+    pattern = re.compile(r"^%s_(\d+)$" % re.escape(run_id))
+
+    def _usable(path: Path) -> bool:
+        summary = path / "summary.json"
+        if not summary.is_file():
+            return False
+        if since is None:
+            return True
+        try:
+            return summary.stat().st_mtime >= since
+        except OSError:
+            return False
+
+    base = runs_root / run_id
+    if _usable(base):
+        return base
+    if not runs_root.is_dir():
+        return None
+    best: Optional[tuple] = None
+    for child in runs_root.iterdir():
+        if not child.is_dir():
+            continue
+        match = pattern.match(child.name)
+        if not match or not _usable(child):
+            continue
+        try:
+            mtime = child.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        key = (int(match.group(1)), mtime)
+        if best is None or key > best[0]:
+            best = (key, child)
+    return best[1] if best else None
+
+
 def build_command(case: Dict[str, Any], scheme: str, cfg: Dict[str, Any],
                   run_id: str, port: int, out_dir: Path) -> Optional[List[str]]:
     python = PYTHON
@@ -207,6 +260,7 @@ def run_case(case: Dict[str, Any], scheme: str, cfg: Dict[str, Any],
         return row
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     print("RUN", " ".join(command), flush=True)
+    started_at = time.time()
     try:
         # 显式 utf-8：子进程被注入 PYTHONIOENCODING=utf-8，父进程若按系统默认编码
         # （中文 Windows 是 GBK）解码就会在 _readerthread 里抛 UnicodeDecodeError，
@@ -220,13 +274,21 @@ def run_case(case: Dict[str, Any], scheme: str, cfg: Dict[str, Any],
     (out_dir / ("%s.log" % run_id)).write_text(
         (proc.stdout or "") + "\n--- stderr ---\n" + (proc.stderr or ""), encoding="utf-8")
 
-    run_dir = ROOT / "runs" / run_id
-    summary_path = run_dir / "summary.json"
-    if not summary_path.is_file():
+    # 撞名时 Recorder 会把新目录改名成 <run_id>_N，原名目录里没有 summary；
+    # 只按原名找会把「跑成功」判成 invalid，所以按改名规则解析出真实目录。
+    # started_at 之前的 summary 属于上一轮残留，不能算这次的结果（留 1 s 余量
+    # 给文件系统时间戳粒度）。
+    run_dir = resolve_run_dir(ROOT / "runs", run_id, since=started_at - 1.0)
+    if run_dir is None:
         row.update({"status": "invalid",
                     "reason": "no_summary_rc%d" % proc.returncode,
                     "notes": (proc.stderr or proc.stdout or "")[-300:]})
         return row
+    if run_dir.name != run_id:
+        # 真实目录记进 notes：CSV 的 run_id 是请求名，磁盘上是改名后的目录，
+        # 不写下来的话事后无法追溯这份 summary 到底来自哪个目录。
+        row["notes"] = "run_dir=%s（原名 %s 撞名，Recorder 已改名）" % (run_dir.name, run_id)
+    summary_path = run_dir / "summary.json"
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
     metrics = metrics_from_run(run_dir)
     scenario = summary.get("scenario_metrics") or {}
