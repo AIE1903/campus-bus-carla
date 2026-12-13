@@ -112,18 +112,20 @@ world ok, actors: N
 
 ---
 
-## 四·五、**必须补的一步**：切到 LG600 地图（缺了整批白跑）
+## 四·五、**跑验收前必须补的一步**：切到 LG600 测试直道（缺了整批白跑）
 
 这是本项目代价最大的一次事故，单独列一节。
 
+**先说清两张图**：`LG600` 是 80 m 测试直道，八条验收用例（横穿、跟驰）按它校准；**真实校园地图是整片下院** `undergarden_real`。下面这条自动切图是为验收用例服务的，跑真实路线时要显式放行，否则会被拉回直道。
+
 **症状**：重启后 `ping` 一切正常、跑批也不报错，但所有数都是假的 —— 自车被路网别住、速度掉到 0.01 m/s、`truth_collision` 连几百帧为真、场景里的行人永远触发不了（全部 `no_encounter`）。
 
-**根因**：这个 build **忽略命令行里的地图参数**。无论 `schtasks` 的 `/tr` 里写没写 `/Game/map_package/Maps/LG600/LG600`，起来的都是默认图 `undergarden/Maps/undergarden_real/undergarden_real`（`/change` 和 `delete`+`create` 两种改法都试过，都被忽略）。
+**根因**：这个 build **忽略命令行里的地图参数**。无论 `schtasks` 的 `/tr` 里写没写 `/Game/map_package/Maps/LG600/LG600`，起来的都是默认图 `undergarden/Maps/undergarden_real/undergarden_real`——那是真实校园地图，不是错图（`/change` 和 `delete`+`create` 两种改法都试过，都被忽略）。
 
 **唯一有效的办法是客户端主动切图**：
 
 ```bat
-C:la\env310\Scripts\python.exe C:la\load_lg600.py
+C:\vla\env310\Scripts\python.exe C:\vla\load_lg600.py
 ```
 
 对应一行 `client.load_world("LG600")`，约 2.6 s 完成；切完之后世界留在服务端，后续所有 run 继承（`world.py` 传 `town=None` 即「用服务端当前地图」）。

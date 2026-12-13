@@ -11,10 +11,17 @@ CARLA_HOST = "127.0.0.1"
 CARLA_PORT = 2000
 CARLA_TIMEOUT_S = 20.0
 
-#: 校园地图的资产路径（在 CARLA 里的完整路径）
+#: 验收用例用的 **测试直道**（80 m），不是真实校园地图。
+#:
+#: 真实校园地图是整片下院 `undergarden/Maps/undergarden_real/undergarden_real`。
+#: 八条验收用例（横穿 / 跟驰）的出生点、行人横穿距离、跟驰距离都在 LG600 上校准过，
+#: 换到别的图上跑，用例不适用（实测：下院里自车从第一个 spawn point 出不去，0.01 m/s）。
 CAMPUS_MAP = "map_package/Maps/LG600/LG600"
 
-#: 本项目的目标地图。服务端不在这张图上时，world.py 会打印醒目警告。
+#: 验收 / 测试期望的地图。服务端不在这张图上时，world.py 会自动切过来。
+#:
+#: ★ 这层保护是给直道用例用的。跑真实下院路线时它会把你拉回直道，
+#:   要设 `CAMPUS_ALLOW_OTHER_MAP=1` 显式放行。
 EXPECTED_MAP = CAMPUS_MAP
 
 #: 同步模式必须固定步长：两次跑要能跑出同一条轨迹，否则评估没有意义
