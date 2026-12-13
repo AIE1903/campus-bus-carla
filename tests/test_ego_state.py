@@ -11,8 +11,10 @@ from campus_vla.sim.ego_state import (
     EgoState,
     MissionProgress,
     ego_state_from_actor,
+    lateral_accel,
     longitudinal_accel,
     speed_from_velocity,
+    yaw_rate_from_angular_velocity,
 )
 
 
@@ -67,12 +69,14 @@ class _Actor:
         acceleration=None,
         snapshot=None,
         provide_acceleration=True,
+        angular_velocity=None,
     ):
         self._transform = transform or _Transform()
         self._velocity = velocity or _Vector()
         self._acceleration = acceleration
         self._snapshot = snapshot
         self._provide_acceleration = provide_acceleration
+        self._angular_velocity = angular_velocity
 
     def get_transform(self):
         return self._transform
@@ -84,6 +88,11 @@ class _Actor:
         if not self._provide_acceleration:
             raise AttributeError("no acceleration")
         return self._acceleration
+
+    def get_angular_velocity(self):
+        # 没有角速度时返回 None 而不是抛：``ego_state_from_actor`` 用
+        # ``getattr`` 判断「有没有这个方法」，鸭子类型 actor 常常是有的。
+        return self._angular_velocity
 
     def get_world(self):
         if self._snapshot is None:
@@ -284,3 +293,85 @@ def test_spawn_xodr_resolution_is_explicit_and_preserves_default():
         CarlaEnv._resolve_spawn_point(
             _Carla, _Map(), [], {"road_id": 16, "lane_id": 1, "s": -1.0}
         )
+
+
+# ------------------------------------------------ 横向加速度 / 角速度 / 转向
+#
+# 这三项是 UniDriveVLA 的 ``ego_status`` 需要的额外通道。它们的符号约定
+# 比数值更容易错，所以逐条钉住。
+
+
+def test_lateral_accel_is_zero_along_heading():
+    """加速度正好沿车头方向时，横向分量为 0。"""
+    # yaw=90° → 车头指 +y；加速度也在 +y。
+    assert lateral_accel(_Vector(0.0, 2.0, 9.8), 90.0) == pytest.approx(0.0, abs=1e-9)
+
+
+def test_lateral_accel_positive_towards_vehicle_right():
+    """yaw=0 时右方是 +y；向右加速为正、向左为负。"""
+    assert lateral_accel(_Vector(0.0, 3.0, 0.0), 0.0) == pytest.approx(3.0)
+    assert lateral_accel(_Vector(0.0, -3.0, 0.0), 0.0) == pytest.approx(-3.0)
+
+
+def test_lateral_accel_ignores_vertical_component():
+    """重力在 z 上，不该漏进横向分量。"""
+    assert lateral_accel(_Vector(0.0, 0.0, 9.8), 0.0) == pytest.approx(0.0)
+
+
+def test_lateral_accel_handles_none():
+    assert lateral_accel(None, 37.0) == 0.0
+
+
+def test_yaw_rate_converts_degrees_per_second_to_radians():
+    """CARLA 的角速度是度/秒（UE 惯例），模型口径是弧度。"""
+    assert yaw_rate_from_angular_velocity(_Vector(0.0, 0.0, 90.0)) == pytest.approx(
+        math.pi / 2
+    )
+    assert yaw_rate_from_angular_velocity(_Vector(0.0, 0.0, -180.0)) == pytest.approx(
+        -math.pi
+    )
+
+
+def test_yaw_rate_missing_or_none_is_zero():
+    assert yaw_rate_from_angular_velocity(None) == 0.0
+
+
+def test_ego_state_from_actor_fills_extended_channels():
+    """真实 CARLA actor 的读数一路填到 EgoState 的扩展字段上。"""
+    actor = _actor(angular_velocity=_Vector(0.0, 0.0, 45.0))
+    state = ego_state_from_actor(actor, steer=0.35)
+    # 假 actor 的 yaw=90°，加速度 (0, 2, 9.8) → 纵向就是 2.0，横向为 0。
+    assert state.accel_mps2 == pytest.approx(2.0)
+    assert state.lateral_accel_mps2 == pytest.approx(0.0, abs=1e-9)
+    assert state.yaw_rate_radps == pytest.approx(math.pi / 4)
+    assert state.steer == pytest.approx(0.35)
+
+
+def test_ego_state_from_actor_without_angular_velocity_defaults_to_zero():
+    """没有 ``get_angular_velocity`` 的鸭子类型 actor 不该炸。"""
+    state = ego_state_from_actor(_actor(), steer=0.0)
+    assert state.yaw_rate_radps == 0.0
+
+
+def test_ego_state_defaults_keep_old_callers_working():
+    """不传新增字段时行为和以前一致 —— 这是向后兼容的底线。"""
+    state = EgoState(timestamp=0.0, frame=0, x=0.0, y=0.0, z=0.0,
+                     roll=0.0, pitch=0.0, yaw=0.0, speed_mps=0.0, accel_mps2=0.0)
+    assert state.lateral_accel_mps2 == 0.0
+    assert state.yaw_rate_radps == 0.0
+    assert state.steer == 0.0
+
+
+def test_ego_state_as_dict_exposes_extended_channels():
+    actor = _actor(angular_velocity=_Vector(0.0, 0.0, 45.0))
+    payload = ego_state_from_actor(actor, steer=0.35).as_dict()
+    assert payload["steer"] == pytest.approx(0.35)
+    assert payload["yaw_rate_radps"] == pytest.approx(math.pi / 4)
+    assert "lateral_accel_mps2" in payload
+
+
+def test_ego_state_rejects_non_finite_steer():
+    with pytest.raises(ValueError, match="steer"):
+        EgoState(timestamp=0.0, frame=0, x=0.0, y=0.0, z=0.0,
+                 roll=0.0, pitch=0.0, yaw=0.0, speed_mps=0.0, accel_mps2=0.0,
+                 steer=float("nan"))

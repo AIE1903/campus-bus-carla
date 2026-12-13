@@ -105,6 +105,61 @@ MIN_POINT_STEP_M = 1e-3
 #: 单个预测步长的上限（米）。超过说明模型输出离谱或间隔口径错了，按失败处理。
 DEFAULT_MAX_STEP_M = 15.0
 
+#: 模型 ``ego_status`` 的通道语义（Bench2Drive 训练口径）。
+#:
+#: 定义在 ``Bench2Drive/projects/mmdet3d_plugin/datasets/bench2drive_dataset.py``::
+#:
+#:     ego_status[0]   = info['ego_vel'][0]               # speed
+#:     ego_status[1:3] = info['ego_accel'][:2]            # acceleration
+#:     ego_status[3:5] = info['ego_rotation_rate'][:2]    # angular_velocity
+#:     ego_status[5]   = info['steer']
+#:
+#: **前三项会以文本形式进 prompt**（见 ``models/vla/constants.py`` 的
+#: ``B2D_USER_PROMPT_TEMPLATE``），所以「车在动却报 0 m/s」等于给模型一个
+#: 与图像矛盾的显式条件，不是无害的默认值。
+EGO_STATUS_ORDER = (
+    "speed_mps",
+    "accel_long_mps2",
+    "accel_lat_mps2",
+    "angvel_roll_radps",
+    "angvel_pitch_radps",
+    "steer",
+)
+
+
+def ego_status_from_state(state: Any) -> Optional[np.ndarray]:
+    """``sim.ego_state.EgoState`` → 6 维 ``ego_status``（float32）。
+
+    符号约定沿用官方 converter：``ego_accel = [acc_x, -acc_y]``、
+    ``ego_rotation_rate = -angular_velocity`` —— 那是把 CARLA 左手系的横轴
+    翻成右手系。``EgoState.lateral_accel_mps2`` 是**车体右为正**，所以这里取
+    负号转成官方的「左为正」。
+
+    ``angvel_roll`` / ``angvel_pitch`` 固定填 0，理由是**口径**而不是偷懒：训练
+    数据里这两维来自 IMU 陀螺仪绕车体 x/y 轴的分量，平路上恒为 0；我们只有
+    绕 z 的偏航角速度（记在 ``EgoState.yaw_rate_radps`` 里用于诊断），把它填进
+    roll/pitch 维会让一个训练时几乎恒零的通道突然出现大值。真正的修法是加
+    车体三轴角速度，那是另一项工作。
+
+    返回 ``None`` 的语义是「这一帧没有可信自车状态」，交给调用方按全 0 处理
+    并记事件，而不是在这里硬造一个「车停着」。
+    """
+    if state is None:
+        return None
+    try:
+        speed = float(getattr(state, "speed_mps", 0.0))
+        accel_long = float(getattr(state, "accel_mps2", 0.0))
+        accel_lat = float(getattr(state, "lateral_accel_mps2", 0.0))
+        steer = float(getattr(state, "steer", 0.0))
+    except (TypeError, ValueError):
+        return None
+    values = np.array(
+        [speed, accel_long, -accel_lat, 0.0, 0.0, steer], dtype=np.float32
+    )
+    if not np.all(np.isfinite(values)):
+        return None
+    return values
+
 
 @runtime_checkable
 class Planner(Protocol):
@@ -119,8 +174,13 @@ class Planner(Protocol):
         cameras: Sequence[Mapping[str, np.ndarray]],
         *,
         instruction: str,
+        ego_status: Optional[Sequence[float]] = None,
     ) -> np.ndarray:
         """``cameras`` 是历史帧（旧→新），每帧是「位置名 → uint8 RGB」。
+
+        ``ego_status`` 是 6 维自车状态，顺序对齐 Bench2Drive 训练口径
+        ``[speed, ax, ay, angvel_x, angvel_y, steer]``。实现可以忽略它（假
+        planner 就不需要），但**真模型必须吃**：前三项会进 prompt 文本。
 
         返回 ``(N, 2)`` 的**自车系累计轨迹**：``y`` 向前、``x`` 侧向，单位米。
         """
@@ -164,6 +224,8 @@ def map_cameras(images: Mapping[str, np.ndarray]) -> Dict[str, np.ndarray]:
 
 def _images_from_multi_camera(multi: Any) -> Dict[str, np.ndarray]:
     """从 ``bev.contracts.MultiCameraFrame`` 取图。"""
+    from ..bev.contracts import frame_image_to_rgb
+
     frames = getattr(multi, "frames", None)
     if frames is None:
         raise ValueError("extra['multi_camera'] 没有 frames 字段")
@@ -173,7 +235,7 @@ def _images_from_multi_camera(multi: Any) -> Dict[str, np.ndarray]:
         image = getattr(frame, "image", None)
         if camera_id is None or image is None:
             continue
-        images[str(camera_id)] = np.asarray(image)
+        images[str(camera_id)] = np.asarray(frame_image_to_rgb(image))
     return images
 
 
@@ -424,6 +486,7 @@ class UniDriveVLAAdapter:
         follower: Optional[PurePursuitFollower] = None,
         latency_hint_s: float = DEFAULT_LATENCY_S,
         max_buffered: int = 16,
+        plan_every_n: int = 1,
     ) -> None:
         if history_len < 1:
             raise ValueError("history_len 至少为 1，得到 %r" % (history_len,))
@@ -437,8 +500,18 @@ class UniDriveVLAAdapter:
         self._follower = follower or PurePursuitFollower()
         self._latency_s = float(latency_hint_s)
         self._max_buffered = max(int(max_buffered), self._history_len + 1)
+        #: 每 N 个控制步才真跑一次模型，中间沿用上一条**世界系**轨迹。
+        #: 模型输出本来就是 6 点 × interval_s 的前瞻（默认 3 s），没必要每 50 ms 重算；
+        #: 闭环里单帧推理 4 s，每步都调会把一趟 35 s 场景拖成 40 分钟。
+        #: 1 = 保持旧行为（每步都调）。
+        self._plan_every_n = max(1, int(plan_every_n))
+        self._cached_trajectory: Any = None
+        self._reuse_left = 0
         self._instruction = ""
         self._samples: List[Tuple[float, Dict[str, np.ndarray]]] = []
+        #: 拿不到 ``extra['ego_state']`` 而退回全 0 的次数。非 0 说明这批记录里
+        #: 模型看到的是「速度 0 m/s」，解读结果时要先扣掉这个前提。
+        self.ego_status_missing: int = 0
 
     # ---- 契约要求的三个成员 -----------------------------------------
     @property
@@ -448,6 +521,8 @@ class UniDriveVLAAdapter:
     def reset(self, instruction: str) -> None:
         self._instruction = str(instruction)
         self._samples.clear()
+        self._cached_trajectory = None
+        self._reuse_left = 0
 
     def act(self, obs: Observation) -> Action:
         cameras = collect_cameras(obs)  # 接线错误要炸，不要静默返回停车
@@ -460,21 +535,39 @@ class UniDriveVLAAdapter:
         )
         history_complete = len(self._samples) >= self._history_len
 
-        planner = self._require_planner()
-        raw = planner.plan(history, instruction=self._instruction)
-
-        try:
+        reused = False
+        ego_status: Optional[np.ndarray] = None
+        if self._cached_trajectory is not None and self._reuse_left > 0:
+            # 沿用上一条轨迹。它在世界系里，所以车往前走了也不用重算，
+            # Pure Pursuit 拿当前位姿照样能跟。
+            self._reuse_left -= 1
+            trajectory = self._cached_trajectory
             pose = self._pose_of(obs)
-            trajectory = ego_points_to_trajectory(
-                raw,
-                pose=pose,
-                speed_mps=float(obs.speed_mps),
-                interval_s=self._interval_s,
-                lateral_sign=self._lateral_sign,
-                max_step_m=self._max_step_m,
+            reused = True
+        else:
+            planner = self._require_planner()
+            ego_status = ego_status_from_state(obs.extra.get("ego_state"))
+            if ego_status is None:
+                # 没有自车状态就按全 0 传，但记一笔：模型会看到「速度 0 m/s」
+                # 而图像在动，这种矛盾不能被静默吞掉。
+                self.ego_status_missing += 1
+            raw = planner.plan(
+                history, instruction=self._instruction, ego_status=ego_status
             )
-        except ValueError as exc:
-            return self._fail_safe("模型轨迹不可用：%s" % exc)
+            try:
+                pose = self._pose_of(obs)
+                trajectory = ego_points_to_trajectory(
+                    raw,
+                    pose=pose,
+                    speed_mps=float(obs.speed_mps),
+                    interval_s=self._interval_s,
+                    lateral_sign=self._lateral_sign,
+                    max_step_m=self._max_step_m,
+                )
+            except ValueError as exc:
+                return self._fail_safe("模型轨迹不可用：%s" % exc)
+            self._cached_trajectory = trajectory
+            self._reuse_left = self._plan_every_n - 1
 
         if trajectory is None:
             return self._fail_safe("模型预测位移为 0（全部点与自车重合）")
@@ -496,7 +589,18 @@ class UniDriveVLAAdapter:
                 "latency_hint_s": self._latency_s,
                 "history_len": len(history),
                 "history_complete": history_complete,
+                "trajectory_reused": reused,
+                "plan_every_n": self._plan_every_n,
                 "lateral_sign": self._lateral_sign,
+                # 让记录能区分「这个 checkpoint 拿到了真实自车状态」和
+                # 「又退回了全 0」。前者才代表 conditioning 是完整的；
+                # 沿用上一条轨迹的那几步压根没调模型，记 "skipped"，
+                # 不然会被误读成「模型看到的是 0 速度」。
+                "ego_status_source": (
+                    "skipped"
+                    if reused
+                    else ("ego_state" if ego_status is not None else "zeros")
+                ),
             }
         )
         return replace(action, meta=meta)

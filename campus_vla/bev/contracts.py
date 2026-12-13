@@ -20,6 +20,26 @@ CAMERA_LAYOUT = (
 DEFAULT_CAMERA_IDS = tuple(item[0] for item in CAMERA_LAYOUT)
 
 
+def frame_image_to_rgb(image: Any) -> Any:
+    """把 ``CameraFrame.image`` 统一成 RGB ndarray（消费端调用）。
+
+    传感器回调里只存原始 CARLA Image —— 0.9.16 在 sensor 回调线程里做
+    ``np.frombuffer(image.raw_data)`` 会原生崩溃（0xC0000409/段错误），
+    所以转换延迟到主线程的消费端。已是 ndarray（重放/单测）则原样返回；
+    没有 ``raw_data``（如重放引用）也原样返回，由调用方决定怎么处理。
+    """
+    import numpy as np
+
+    if image is None or isinstance(image, np.ndarray):
+        return image
+    raw_data = getattr(image, "raw_data", None)
+    if raw_data is None:
+        return image
+    raw = np.frombuffer(raw_data, dtype=np.uint8)
+    bgra = raw.reshape((image.height, image.width, 4))
+    return bgra[:, :, :3][:, :, ::-1].copy()
+
+
 @dataclass(frozen=True)
 class CameraSpec:
     """实际相机安装参数；平移单位为米，角度单位为度。"""

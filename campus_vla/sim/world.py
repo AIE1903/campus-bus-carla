@@ -59,6 +59,86 @@ ROLE_TARGET = "carla_vla_target"
 #: 交给 Traffic Manager 的背景交通（traffic.py 用）
 ROLE_TRAFFIC = "carla_vla_traffic"
 
+#: CARLA 服务端的物理子步时长默认值（秒）
+DEFAULT_SUBSTEP_DT_S = 0.01
+#: CARLA 硬限制的物理子步数上界，越界服务端会拒绝接受
+MAX_SUBSTEPS_LIMIT = 16
+
+#: spawn 落点被判碰撞时依次试探的偏移（纵向, 垂直），单位米
+SPAWN_NUDGES = ((0.0, 0.0), (0.0, 0.5), (1.5, 0.5), (-1.5, 0.5),
+                (3.0, 0.5), (-3.0, 0.5), (0.0, 1.5))
+
+
+def spawn_with_nudges(world: Any, carla: Any, blueprint: Any, location: Any,
+                      rotation: Any, forward: Any,
+                      nudges: "tuple[tuple[float, float], ...]" = SPAWN_NUDGES) -> Any:
+    """``spawn_actor`` 在落点被判碰撞时沿前向/垂直小步试探。
+
+    ``_settle()`` 之后自车位姿仍会轻微抖动，``offset_m`` 那个落点偶尔会压到
+    路缘或建筑，抛 ``RuntimeError: Spawn failed because of collision at spawn
+    position``。它是概率性的 —— 同一条 case 有时能跑、有时不能，靠重启 CARLA
+    硬躲不划算，所以这里按小偏移重试，成功即返回。
+
+    偏移量刻意取得小（≤3 m 纵向、≤1.5 m 垂直），避免把场景几何改到另一件事。
+    """
+    for dy, dz in nudges:
+        loc = carla.Location(x=location.x + forward.x * dy,
+                             y=location.y + forward.y * dy,
+                             z=location.z + dz)
+        transform = carla.Transform(loc, rotation) if rotation is not None else carla.Transform(loc)
+        actor = world.try_spawn_actor(blueprint, transform)
+        if actor is not None:
+            if (dy, dz) != (0.0, 0.0):
+                print("⚠️  spawn 落点碰撞，偏移 (%+.1f, %+.1f) m 后成功" % (dy, dz), flush=True)
+            return actor
+    raise RuntimeError(
+        "Spawn failed because of collision at spawn position"
+        "（已沿前向/垂直试探 %d 个偏移，全部失败）" % len(nudges)
+    )
+
+
+def fit_substepping(settings: Any, delta_s: float) -> bool:
+    """让同步模式**同时**满足 CARLA 的两条约束。
+
+    CARLA 对 ``max_substeps`` 有两条并行要求，只满足一条会换个警告继续跑：
+
+    1. ``1 <= max_substeps <= 16``（硬限制）
+    2. ``fixed_delta_seconds <= max_substep_delta_time * max_substeps``
+
+    默认子步长 0.01 s 时，上界是 ``16 * 0.01 = 0.16 s``。而 ``--fps 5`` 对应
+    ``delta_s = 0.2 s``，**两条约束在这个子步长下无法同时成立**。所以要分两种情形：
+
+    * ``ceil(delta_s / max_dt) <= 16``：子步数放得下，保持细粒度子步长不动；
+    * 否则：子步数顶到 16，把子步长放宽到 ``delta_s / 16``（fps 5 时 0.0125 s，
+      只比默认粗 25%），这是同时满足两条约束的最小让步。
+
+    两条约束都违反时，CARLA 只打 WARNING 就照跑，物理时间步长不再保证 ——
+    实测表现是跑几个 tick 之后某次 tick 卡死到 RPC 超时。返回是否改动了设置。
+    """
+    if not getattr(settings, "substepping", False):
+        return False
+    max_dt = float(getattr(settings, "max_substep_delta_time", 0.0) or 0.0)
+    if max_dt <= 0.0:
+        max_dt = DEFAULT_SUBSTEP_DT_S
+    needed = int(math.ceil(float(delta_s) / max_dt - 1e-9))
+    current = int(getattr(settings, "max_substeps", 0) or 0)
+    changed = False
+    if needed > MAX_SUBSTEPS_LIMIT:
+        steps = MAX_SUBSTEPS_LIMIT
+        max_dt = float(delta_s) / MAX_SUBSTEPS_LIMIT
+    else:
+        # 够用就别动：一律抬到 needed 会平白降精度；超过 16 的现值（服务端默认 20）
+        # 则要压回合法区间，否则会换来 "number of substeps ... range [1-16]" 警告。
+        steps = min(MAX_SUBSTEPS_LIMIT, max(1, needed, min(current, MAX_SUBSTEPS_LIMIT)))
+    if int(getattr(settings, "max_substeps", 0) or 0) != steps:
+        settings.max_substeps = steps
+        changed = True
+    if abs(float(getattr(settings, "max_substep_delta_time", 0.0) or 0.0) - max_dt) > 1e-12:
+        settings.max_substep_delta_time = max_dt
+        changed = True
+    return changed
+
+
 
 @dataclass
 class TickResult:
@@ -119,9 +199,15 @@ class CarlaEnv:
             spawn_transform = waypoint.transform
             spawn_transform.location.z += 0.5
 
-        self._images: "queue.Queue[np.ndarray]" = queue.Queue()
+        self._images: "queue.Queue[Any]" = queue.Queue()  # 存 CARLA 原始 Image，主线程再转 numpy
         self._collided = False
         self._ego = None
+        #: 自车包围盒缓存。下院地图 + 相机每 tick 出图时，循环里再调
+        #: ``self._ego.bounding_box`` 这个 RPC 会死锁（0.9.16 客户端 bug），
+        #: 所以 spawn 时先取一次缓存，后面只用缓存。
+        self._ego_bbox = None
+        #: 目标 actor 包围盒缓存，按 actor.id 存；同上避免循环内 RPC 死锁。
+        self._cached_bboxes: Dict[int, Any] = {}
         self._camera = None
         #: 六路环视（BEV）相机；默认空，只有 bev_rig=True 才会有内容
         self._bev_specs_input = bev_specs
@@ -161,25 +247,57 @@ class CarlaEnv:
     # ------------------------------------------------------------ 构造
 
     def _check_map(self) -> None:
-        """确认服务端在不在本项目期望的地图上。
+        """确认服务端在项目期望的地图上；不对就主动切过去，切不过去就报错。
 
-        自定义地图不能用 load_world("LG600") 加载（CARLA 只在 /Game/Carla/Maps/
-        下找短名，找不到会一直等到超时），所以地图是靠服务端启动参数指定的。
-        这里只做检查 + 提醒，不阻断——想用官方图跑算法也能跑。
+        **历史教训**：这个 build 会忽略服务端命令行里的地图参数，永远起在默认图
+        （``undergarden_real``，即真实校园地图）上。而八条验收用例是按测试直道
+        ``LG600`` 校准的。早期本方法只打印一句 ⚠️ 就继续跑，于是整批验收都在不适
+        用这批用例的图上完成——自车从默认 spawn point 出不去、速度掉到 0.01 m/s、
+        场景交互永不触发，而屏幕上那行告警被当成噪声读过去，没人再回头看。
+        **代码喊了，人不听。**
+
+        现在改成：先 ``client.load_world(短名)`` 切图，切不过去直接抛错。宁可跑不
+        起来，也不要产出看起来正常的假数据。
+
+        ★ 这层保护是给直道用例的。跑**真实下院路线**时必须显式放行
+        （``CAMPUS_ALLOW_OTHER_MAP=1``），否则会被静默拉回测试直道。
         """
+        if not EXPECTED_MAP:
+            return
         name = str(self.world.get_map().name)
-        if EXPECTED_MAP and EXPECTED_MAP not in name:
+        if EXPECTED_MAP in name:
+            return
+        if os.environ.get("CAMPUS_ALLOW_OTHER_MAP") == "1":
             print(
                 f"⚠️  当前地图是 {name}，不是预期的 {EXPECTED_MAP}。\n"
-                f"    要用校园图，请带地图路径启动服务端：\n"
-                f"    UE4Editor.exe <uproject> /Game/{EXPECTED_MAP} -game -carla-server\n"
-                f"    （不指定 --town 时会使用服务端当前地图）"
+                f"    CAMPUS_ALLOW_OTHER_MAP=1 已设，按只告警处理（结果不可用于正式评估）。"
             )
+            return
+        # 自定义图的短名同样能被 load_world 认出来（实测 LG600 2.6 s 完成）：
+        # 早先注释里「只能用服务端启动参数指定」的说法已被证伪。
+        short = EXPECTED_MAP.rsplit("/", 1)[-1]
+        print(f"⚠️  当前地图是 {name}，不是预期的 {EXPECTED_MAP}；尝试 load_world({short!r})…",
+              flush=True)
+        try:
+            self.world = self.client.load_world(short)
+        except RuntimeError as exc:
+            raise RuntimeError(
+                f"地图不对且无法自动切换：服务端在 {name}，期望 {EXPECTED_MAP}，"
+                f"load_world({short!r}) 失败：{exc}"
+            ) from exc
+        name = str(self.world.get_map().name)
+        if EXPECTED_MAP not in name:
+            raise RuntimeError(
+                f"地图不对且无法自动切换：load_world({short!r}) 之后仍在 {name}，"
+                f"期望 {EXPECTED_MAP}"
+            )
+        print(f"✅ 已切到 {name}", flush=True)
 
     def _apply_settings(self, render: bool) -> None:
         settings = self.world.get_settings()
         settings.synchronous_mode = True
         settings.fixed_delta_seconds = self.delta_s
+        fit_substepping(settings, self.delta_s)
         # 集群上跑批时关掉渲染可以显著提速；相机数据仍然会出
         settings.no_rendering_mode = not render
         self.world.apply_settings(settings)
@@ -258,6 +376,8 @@ class CarlaEnv:
         # ★ 先静置几帧。车刚生成时可能还在下落/悬挂回弹，这段时间油门无效，
         #   表现为「给了油门车不动」，很容易误判成控制 bug。
         self._settle()
+        # 相机还没挂上，此刻取 bounding_box 不会死锁；后面循环只用缓存。
+        self._ego_bbox = self._ego.bounding_box
 
     @staticmethod
     def _pick_vehicle(bps: Any) -> Any:
@@ -405,9 +525,9 @@ class CarlaEnv:
         """每个相机一个回调，闭包绑定自己的 camera_id——否则分不清是谁的图。"""
 
         def _on_bev_image(image: Any) -> None:
-            image.convert(self._carla.ColorConverter.Raw)
-            raw = np.frombuffer(image.raw_data, dtype=np.uint8)
-            bgra = raw.reshape((image.height, image.width, 4))
+            # 只存原始 CARLA Image：0.9.16 在 sensor 回调线程里做
+            # np.frombuffer(image.raw_data) 会崩。转 RGB 延迟到消费端
+            # （bev.contracts.frame_image_to_rgb）。
             frame = CameraFrame(
                 camera_id=spec.camera_id,
                 sensor_frame=int(image.frame),
@@ -415,7 +535,7 @@ class CarlaEnv:
                 # 这里与 ego_state 的写法保持一致，两种都吃
                 sim_timestamp=float(getattr(image.timestamp, "elapsed_seconds", image.timestamp)),
                 config_version=spec.config_version,
-                image=bgra[:, :, :3][:, :, ::-1].copy(),
+                image=image,
             )
             self._bev_latest[spec.camera_id] = frame
             if self._bev_history is not None:
@@ -493,14 +613,21 @@ class CarlaEnv:
     # ------------------------------------------------------------ 回调
 
     def _on_image(self, image: Any) -> None:
-        image.convert(self._carla.ColorConverter.Raw)
-        raw = np.frombuffer(image.raw_data, dtype=np.uint8)
-        bgra = raw.reshape((image.height, image.width, 4))
-        # CARLA 给的是 BGRA，转成 RGB 再交给模型
-        self._images.put(bgra[:, :, :3][:, :, ::-1].copy())
+        # 只入队原始 Image，绝不在 sensor 回调线程里碰 raw_data / numpy：
+        # 0.9.16 在回调线程里 np.frombuffer(image.raw_data) 会让 libcarla
+        # 原生崩溃（下院地图尤其明显，0xC0000409 / 段错误）。转换统一放到
+        # 主线程的 _next_image() 里做。
+        self._images.put(image)
 
     def _on_collision(self, event: Any) -> None:
         self._collided = True
+
+    @staticmethod
+    def _image_to_rgb(image: Any) -> np.ndarray:
+        """CARLA 原始 BGRA → RGB 副本。只在主线程调用。"""
+        raw = np.frombuffer(image.raw_data, dtype=np.uint8)
+        bgra = raw.reshape((image.height, image.width, 4))
+        return bgra[:, :, :3][:, :, ::-1].copy()
 
     def _next_image(self, timeout_s: float = 5.0) -> np.ndarray:
         """取本 tick 对应的那一帧。丢掉积压的旧帧，只留最新的。"""
@@ -516,8 +643,8 @@ class CarlaEnv:
                 raise RuntimeError("等不到相机图像：检查 CARLA 是否在渲染、sensor_tick 设置") from exc
         while not self._images.empty():
             frame = self._images.get_nowait()
-        self._last_image = frame
-        return frame
+        self._last_image = self._image_to_rgb(frame)
+        return self._last_image
 
     # ------------------------------------------------------------ 主循环接口
 
@@ -614,6 +741,9 @@ class CarlaEnv:
                 self._ego,
                 frame=int(snapshot.frame),
                 timestamp=timestamp,
+                # 本 tick 刚施加的方向盘量。模型侧 ego_status[5] 就是它，
+                # 不传的话训练口径的转向维永远是 0。
+                steer=float(action.steer),
             ),
         )
 
@@ -621,7 +751,7 @@ class CarlaEnv:
 
     def bumper_location(self) -> Any:
         """前保险杠中点的世界坐标（proposal §4.2 的真值基准点）。"""
-        bbox = self._ego.bounding_box
+        bbox = self._ego_bbox if self._ego_bbox is not None else self._ego.bounding_box
         return self._ego.get_transform().transform(
             self._carla.Location(x=bbox.location.x + bbox.extent.x, y=bbox.location.y, z=0.0)
         )
@@ -660,7 +790,12 @@ class CarlaEnv:
                 if not actor.is_alive:      # 可能已被销毁
                     continue
                 tf = actor.get_transform()
-                bbox = actor.bounding_box
+                # 目标包围盒优先走缓存：循环里调 bounding_box RPC 在下院地图上
+                # 会与相机流死锁（0.9.16 客户端 bug）。缓存未命中再回退到 RPC。
+                bbox = self._cached_bboxes.get(actor.id)
+                if bbox is None:
+                    bbox = actor.bounding_box
+                    self._cached_bboxes[actor.id] = bbox
             except RuntimeError:
                 continue
 
@@ -753,10 +888,7 @@ class CarlaEnv:
         except RuntimeError:
             pass  # 不在路上（比如停到人行道），保持原样
 
-        spawn_transform = (
-            carla.Transform(location, rotation) if rotation is not None else carla.Transform(location)
-        )
-        actor = self.world.spawn_actor(bp, spawn_transform)
+        actor = spawn_with_nudges(self.world, carla, bp, location, rotation, fwd)
         # ★ 必须登记，否则真值距离看不到它
         self._obstacles.append(actor)
         return actor
@@ -788,7 +920,7 @@ class CarlaEnv:
         except RuntimeError:
             pass
 
-        actor = self.world.spawn_actor(walker_bp, carla.Transform(location))
+        actor = spawn_with_nudges(self.world, carla, walker_bp, location, None, fwd)
         # 行人由 scenario.py 用 set_transform 推动；保留物理会让 0.9.16 客户端
         # 在收尾阶段原生崩溃（0xC0000409），这里关掉。
         try:
@@ -801,6 +933,21 @@ class CarlaEnv:
     # ------------------------------------------------------------ 清理
 
     def close(self) -> None:
+        # ★ 先停传感器再销毁：0.9.16 客户端在收尾阶段销毁仍在 listen 的
+        #   传感器，回调线程（_on_image 等）还在跑，会让 libcarla 原生崩溃
+        #   （0xC0000409，abort）。正确顺序和 mount.detach_cameras 一致：
+        #   stop() 之后回调不再进入，再 destroy() 才安全。
+        for sensor in [
+            *self._bev_cameras.values(),
+            self._camera,
+            self._chase,
+            self._collision_sensor,
+        ]:
+            if sensor is not None:
+                try:
+                    sensor.stop()
+                except RuntimeError:
+                    pass
         for actor in [
             *self._obstacles,
             *self._bev_cameras.values(),
@@ -817,6 +964,8 @@ class CarlaEnv:
         self._obstacles.clear()
         self._bev_cameras.clear()
         self._bev_latest.clear()
+        self._cached_bboxes.clear()
+        self._ego_bbox = None
         self._camera = self._collision_sensor = self._ego = None
         self._chase = None
 

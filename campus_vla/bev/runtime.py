@@ -6,7 +6,7 @@ import math
 import time
 from typing import Any, Dict, Iterable, Mapping, Optional, Sequence
 
-from .contracts import MultiCameraFrame
+from .contracts import MultiCameraFrame, frame_image_to_rgb
 from .fusion import BevFusionEngine, BevResult
 from .sync import synchronize_frames
 
@@ -36,7 +36,9 @@ class BevRuntime:
                 errors[frame.camera_id] = "image_not_available"
                 continue
             try:
-                detections[frame.camera_id] = self.detector.detect(frame.image)
+                detections[frame.camera_id] = self.detector.detect(
+                    frame_image_to_rgb(frame.image)
+                )
             except Exception as exc:  # noqa: BLE001 - 单路异常必须形成不完整样本
                 errors[frame.camera_id] = "detection_error:%s: %s" % (
                     type(exc).__name__, exc,
