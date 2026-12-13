@@ -224,6 +224,8 @@ def map_cameras(images: Mapping[str, np.ndarray]) -> Dict[str, np.ndarray]:
 
 def _images_from_multi_camera(multi: Any) -> Dict[str, np.ndarray]:
     """从 ``bev.contracts.MultiCameraFrame`` 取图。"""
+    from ..bev.contracts import frame_image_to_rgb
+
     frames = getattr(multi, "frames", None)
     if frames is None:
         raise ValueError("extra['multi_camera'] 没有 frames 字段")
@@ -233,7 +235,7 @@ def _images_from_multi_camera(multi: Any) -> Dict[str, np.ndarray]:
         image = getattr(frame, "image", None)
         if camera_id is None or image is None:
             continue
-        images[str(camera_id)] = np.asarray(image)
+        images[str(camera_id)] = np.asarray(frame_image_to_rgb(image))
     return images
 
 

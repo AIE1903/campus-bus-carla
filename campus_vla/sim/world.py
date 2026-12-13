@@ -199,9 +199,15 @@ class CarlaEnv:
             spawn_transform = waypoint.transform
             spawn_transform.location.z += 0.5
 
-        self._images: "queue.Queue[np.ndarray]" = queue.Queue()
+        self._images: "queue.Queue[Any]" = queue.Queue()  # 存 CARLA 原始 Image，主线程再转 numpy
         self._collided = False
         self._ego = None
+        #: 自车包围盒缓存。下院地图 + 相机每 tick 出图时，循环里再调
+        #: ``self._ego.bounding_box`` 这个 RPC 会死锁（0.9.16 客户端 bug），
+        #: 所以 spawn 时先取一次缓存，后面只用缓存。
+        self._ego_bbox = None
+        #: 目标 actor 包围盒缓存，按 actor.id 存；同上避免循环内 RPC 死锁。
+        self._cached_bboxes: Dict[int, Any] = {}
         self._camera = None
         #: 六路环视（BEV）相机；默认空，只有 bev_rig=True 才会有内容
         self._bev_specs_input = bev_specs
@@ -370,6 +376,8 @@ class CarlaEnv:
         # ★ 先静置几帧。车刚生成时可能还在下落/悬挂回弹，这段时间油门无效，
         #   表现为「给了油门车不动」，很容易误判成控制 bug。
         self._settle()
+        # 相机还没挂上，此刻取 bounding_box 不会死锁；后面循环只用缓存。
+        self._ego_bbox = self._ego.bounding_box
 
     @staticmethod
     def _pick_vehicle(bps: Any) -> Any:
@@ -517,9 +525,9 @@ class CarlaEnv:
         """每个相机一个回调，闭包绑定自己的 camera_id——否则分不清是谁的图。"""
 
         def _on_bev_image(image: Any) -> None:
-            image.convert(self._carla.ColorConverter.Raw)
-            raw = np.frombuffer(image.raw_data, dtype=np.uint8)
-            bgra = raw.reshape((image.height, image.width, 4))
+            # 只存原始 CARLA Image：0.9.16 在 sensor 回调线程里做
+            # np.frombuffer(image.raw_data) 会崩。转 RGB 延迟到消费端
+            # （bev.contracts.frame_image_to_rgb）。
             frame = CameraFrame(
                 camera_id=spec.camera_id,
                 sensor_frame=int(image.frame),
@@ -527,7 +535,7 @@ class CarlaEnv:
                 # 这里与 ego_state 的写法保持一致，两种都吃
                 sim_timestamp=float(getattr(image.timestamp, "elapsed_seconds", image.timestamp)),
                 config_version=spec.config_version,
-                image=bgra[:, :, :3][:, :, ::-1].copy(),
+                image=image,
             )
             self._bev_latest[spec.camera_id] = frame
             if self._bev_history is not None:
@@ -605,14 +613,21 @@ class CarlaEnv:
     # ------------------------------------------------------------ 回调
 
     def _on_image(self, image: Any) -> None:
-        image.convert(self._carla.ColorConverter.Raw)
-        raw = np.frombuffer(image.raw_data, dtype=np.uint8)
-        bgra = raw.reshape((image.height, image.width, 4))
-        # CARLA 给的是 BGRA，转成 RGB 再交给模型
-        self._images.put(bgra[:, :, :3][:, :, ::-1].copy())
+        # 只入队原始 Image，绝不在 sensor 回调线程里碰 raw_data / numpy：
+        # 0.9.16 在回调线程里 np.frombuffer(image.raw_data) 会让 libcarla
+        # 原生崩溃（下院地图尤其明显，0xC0000409 / 段错误）。转换统一放到
+        # 主线程的 _next_image() 里做。
+        self._images.put(image)
 
     def _on_collision(self, event: Any) -> None:
         self._collided = True
+
+    @staticmethod
+    def _image_to_rgb(image: Any) -> np.ndarray:
+        """CARLA 原始 BGRA → RGB 副本。只在主线程调用。"""
+        raw = np.frombuffer(image.raw_data, dtype=np.uint8)
+        bgra = raw.reshape((image.height, image.width, 4))
+        return bgra[:, :, :3][:, :, ::-1].copy()
 
     def _next_image(self, timeout_s: float = 5.0) -> np.ndarray:
         """取本 tick 对应的那一帧。丢掉积压的旧帧，只留最新的。"""
@@ -628,8 +643,8 @@ class CarlaEnv:
                 raise RuntimeError("等不到相机图像：检查 CARLA 是否在渲染、sensor_tick 设置") from exc
         while not self._images.empty():
             frame = self._images.get_nowait()
-        self._last_image = frame
-        return frame
+        self._last_image = self._image_to_rgb(frame)
+        return self._last_image
 
     # ------------------------------------------------------------ 主循环接口
 
@@ -736,7 +751,7 @@ class CarlaEnv:
 
     def bumper_location(self) -> Any:
         """前保险杠中点的世界坐标（proposal §4.2 的真值基准点）。"""
-        bbox = self._ego.bounding_box
+        bbox = self._ego_bbox if self._ego_bbox is not None else self._ego.bounding_box
         return self._ego.get_transform().transform(
             self._carla.Location(x=bbox.location.x + bbox.extent.x, y=bbox.location.y, z=0.0)
         )
@@ -775,7 +790,12 @@ class CarlaEnv:
                 if not actor.is_alive:      # 可能已被销毁
                     continue
                 tf = actor.get_transform()
-                bbox = actor.bounding_box
+                # 目标包围盒优先走缓存：循环里调 bounding_box RPC 在下院地图上
+                # 会与相机流死锁（0.9.16 客户端 bug）。缓存未命中再回退到 RPC。
+                bbox = self._cached_bboxes.get(actor.id)
+                if bbox is None:
+                    bbox = actor.bounding_box
+                    self._cached_bboxes[actor.id] = bbox
             except RuntimeError:
                 continue
 
@@ -913,6 +933,21 @@ class CarlaEnv:
     # ------------------------------------------------------------ 清理
 
     def close(self) -> None:
+        # ★ 先停传感器再销毁：0.9.16 客户端在收尾阶段销毁仍在 listen 的
+        #   传感器，回调线程（_on_image 等）还在跑，会让 libcarla 原生崩溃
+        #   （0xC0000409，abort）。正确顺序和 mount.detach_cameras 一致：
+        #   stop() 之后回调不再进入，再 destroy() 才安全。
+        for sensor in [
+            *self._bev_cameras.values(),
+            self._camera,
+            self._chase,
+            self._collision_sensor,
+        ]:
+            if sensor is not None:
+                try:
+                    sensor.stop()
+                except RuntimeError:
+                    pass
         for actor in [
             *self._obstacles,
             *self._bev_cameras.values(),
@@ -929,6 +964,8 @@ class CarlaEnv:
         self._obstacles.clear()
         self._bev_cameras.clear()
         self._bev_latest.clear()
+        self._cached_bboxes.clear()
+        self._ego_bbox = None
         self._camera = self._collision_sensor = self._ego = None
         self._chase = None
 
